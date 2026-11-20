@@ -1432,6 +1432,39 @@ fn rewrite_pipeline_producer(
     })
 }
 
+/// Keywords that open a block body, so the first command of the body shares
+/// their segment: `for …; do ./mvnw test; done` splits into `for …`,
+/// ` do ./mvnw test` and ` done`.
+///
+/// Fork addition. Every later command of a body was already rewritten, being
+/// a segment of its own, so `do echo $i; ./mvnw test` was filtered and
+/// `do ./mvnw test` was not — a loop over a build handed raw Maven to the
+/// agent (retrofit session, 2026-11-20: ten runs to read three results).
+/// Condition keywords (`if`, `while`, `until`, `elif`) are not here: nothing
+/// measured asks for them.
+///
+/// The permission gate reads deny and ask rules past the same words
+/// (`permissions::strip_grammar_residue`). The two must move together: the
+/// host stops seeing `git push` once this turns it into `rtk git push`.
+pub(crate) const BLOCK_BODY_OPENERS: &[&str] = &["do", "then", "else"];
+
+/// Byte offset in `cmd[start..end]` just past a leading block-body opener,
+/// or `start` when the range does not begin with one. The whitespace after
+/// the opener is left to the caller, which already carries a segment's
+/// leading gap over verbatim.
+fn skip_block_body_opener(cmd: &str, start: usize, end: usize) -> usize {
+    let raw = &cmd[start..end];
+    let body = raw.trim_start();
+    let lead = raw.len() - body.len();
+    BLOCK_BODY_OPENERS
+        .iter()
+        .find(|opener| {
+            body.strip_prefix(**opener)
+                .is_some_and(|rest| rest.starts_with([' ', '\t']))
+        })
+        .map_or(start, |opener| start + lead + opener.len())
+}
+
 /// Rewrite a compound command (with `&&`, `||`, `;`, `|`) by rewriting each
 /// segment. Third of three compound-command segmenters — see the comparison
 /// table on [`crate::discover::lexer::split_for_permissions`]. Deliberately
@@ -1452,7 +1485,9 @@ fn emit_segment(
     transparent_prefixes: &[String],
     shell_wrapper_depth: usize,
 ) -> bool {
-    let raw = &cmd[start..end];
+    let body_start = skip_block_body_opener(cmd, start, end);
+    out.push_str(&cmd[start..body_start]);
+    let raw = &cmd[body_start..end];
     let trimmed = raw.trim();
     let lead = raw.len() - raw.trim_start().len();
 
@@ -1506,10 +1541,14 @@ fn rewrite_compound(
                 result.push_str(&cmd[tok.offset..seg_start]);
             }
             TokenKind::Pipe(_) => {
-                let analysis = analyze_pipeline(cmd, &tokens, seg_start, tok.offset);
+                // A pipeline that opens a block body (`do ./mvnw … | tail -3`)
+                // starts behind the opener, as a plain segment does.
+                let pipeline_start = skip_block_body_opener(cmd, seg_start, tok.offset);
+                result.push_str(&cmd[seg_start..pipeline_start]);
+                let analysis = analyze_pipeline(cmd, &tokens, pipeline_start, tok.offset);
                 // The pipeline rewriters work on trimmed text, so the gap on
                 // either side is emitted here rather than rebuilt by them.
-                let raw_pipeline = &cmd[seg_start..analysis.end_offset];
+                let raw_pipeline = &cmd[pipeline_start..analysis.end_offset];
                 let lead = raw_pipeline.len() - raw_pipeline.trim_start().len();
                 let pipeline = raw_pipeline.trim();
                 result.push_str(&raw_pipeline[..lead]);
@@ -1521,7 +1560,7 @@ fn rewrite_compound(
                 // only — so no other pipeline loses data to the rewrite. Every
                 // other producer goes through upstream's `PipelineProducer`
                 // path below, which keeps the consumer stages intact.
-                let head_stage = cmd[seg_start..tok.offset].trim();
+                let head_stage = cmd[pipeline_start..tok.offset].trim();
                 let mvn_truncation_only =
                     if is_truncation_only_pipe_group(&cmd[tok.offset..analysis.end_offset]) {
                         rewrite_segment(
@@ -1539,7 +1578,7 @@ fn rewrite_compound(
                     .or_else(|| {
                         rewrite_pipeline_final_stage(
                             cmd,
-                            seg_start,
+                            pipeline_start,
                             analysis,
                             excluded,
                             transparent_prefixes,
@@ -1549,7 +1588,7 @@ fn rewrite_compound(
                     .or_else(|| {
                         rewrite_pipeline_producer(
                             cmd,
-                            seg_start,
+                            pipeline_start,
                             tok.offset,
                             analysis,
                             excluded,
@@ -4118,6 +4157,60 @@ mod tests {
             rewrite_command_no_prefixes("mvn verify | head -n 20", &[]),
             Some("rtk mvn verify".into())
         );
+    }
+
+    /// The first command of a block body sits behind `do`, `then` or `else`
+    /// in its segment. Every later command of the same body was already
+    /// rewritten, so a loop that ran Maven first handed its raw output to the
+    /// agent while the same loop with an `echo` in front did not.
+    #[test]
+    fn test_first_command_of_a_block_body_is_rewritten() {
+        for (cmd, expected) in [
+            (
+                "for i in 1 2 3; do ./mvnw -Dskip.frontend test -Dtest=X 2>&1 | tail -3; done",
+                "for i in 1 2 3; do rtk mvn -Dskip.frontend test -Dtest=X 2>&1; done",
+            ),
+            (
+                "for i in 1 2; do ./mvnw test; done",
+                "for i in 1 2; do rtk mvn test; done",
+            ),
+            (
+                "while true; do  git status; done",
+                "while true; do  rtk git status; done",
+            ),
+            (
+                "if true; then ./mvnw test; else git status; fi",
+                "if true; then rtk mvn test; else rtk git status; fi",
+            ),
+            (
+                "for i in 1 2; do git log | grep foo; done",
+                "for i in 1 2; do git log | rtk grep foo; done",
+            ),
+        ] {
+            assert_eq!(
+                rewrite_command_no_prefixes(cmd, &[]).as_deref(),
+                Some(expected),
+                "block body's first command was not rewritten: {cmd}"
+            );
+        }
+    }
+
+    /// Only a standalone word opens a body: a program whose name merely
+    /// starts with one is a command, and a body with nothing to rewrite
+    /// leaves the line alone.
+    #[test]
+    fn test_block_opener_is_a_whole_word() {
+        for cmd in [
+            "for i in 1 2; do echo $i; done",
+            "echo a; doctl compute droplet list",
+            "echo a; then-what git status",
+        ] {
+            assert_eq!(
+                rewrite_command_no_prefixes(cmd, &[]),
+                None,
+                "rewrote a line with no command behind a block opener: {cmd}"
+            );
+        }
     }
 
     #[test]

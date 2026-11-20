@@ -751,8 +751,13 @@ fn strip_grammar_residue(segment: &str) -> &str {
     loop {
         // Only a standalone word is grammar. `!rm` is history expansion, not
         // negation, and `{foo` is a brace expansion, not a group.
+        //
+        // Fork addition: a block-body opener (`do`, `then`, `else`) is grammar
+        // here too, because the rewrite now reaches the command behind it and
+        // the host cannot match `git push` in `do rtk git push`.
         let stripped = match rest.split_once([' ', '\t']) {
             Some(("{" | "}" | "!" | "(" | ")", tail)) => tail,
+            Some((word, tail)) if registry::BLOCK_BODY_OPENERS.contains(&word) => tail,
             _ => return rest,
         };
         let next = stripped.trim_start();
@@ -1464,6 +1469,37 @@ mod tests {
             check_command_with_rules("true && { HUSKY=0 git push x ; }", &deny, &[], &[]),
             PermissionVerdict::Deny,
             "a rule naming the assignment stopped matching once it was peelable"
+        );
+    }
+
+    /// The rewrite reaches the first command of a block body
+    /// (`registry::BLOCK_BODY_OPENERS`), and the host no longer sees `git
+    /// push` once that command reads `rtk git push`. A deny rule has to reach
+    /// it behind the opener here, or the rewrite hides it from both.
+    #[test]
+    fn test_deny_matches_past_a_block_opener() {
+        let deny = vec!["git push *".to_string()];
+        for cmd in [
+            "for r in a b; do git push $r; done",
+            "if true; then git push origin; fi",
+            "if false; then true; else HUSKY=0 git push origin; fi",
+            "while true; do { git push origin; }; done",
+        ] {
+            assert_eq!(
+                check_command_with_rules(cmd, &deny, &[], &[]),
+                PermissionVerdict::Deny,
+                "a block opener hid the command from a deny rule: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_block_opener_never_widens_allow() {
+        let allow = vec!["git:*".to_string(), "true".to_string(), "fi".to_string()];
+        assert_eq!(
+            check_command_with_rules("if true; then git status; fi", &[], &[], &allow),
+            PermissionVerdict::Default,
+            "a command behind `then` must not inherit its allow rule"
         );
     }
 
