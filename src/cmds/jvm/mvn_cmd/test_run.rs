@@ -882,9 +882,18 @@ fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: O
         // label already carries in full (a header that says MORE, because
         // surefire truncated the message attribute, stays). A multi-line
         // message makes the header a block of lines, judged as a whole.
-        let header_len = trace
-            .lines()
-            .take_while(|l| !l.starts_with("Caused by:") && !stack_trace::is_frame_like(l))
+        let header_len = f
+            .stack_trace
+            .iter()
+            .flat_map(stack_trace::Trace::lines)
+            .take_while(|(part, _)| {
+                matches!(
+                    part,
+                    stack_trace::Part::Header
+                        | stack_trace::Part::Message
+                        | stack_trace::Part::MessageElision
+                )
+            })
             .count()
             .max(1);
         let header: Vec<&str> = trace.lines().take(header_len).collect();
@@ -4548,6 +4557,40 @@ mod tests {
         assert!(
             out.contains("DateTimeParseException"),
             "a header that says more than the label must stay:\n{out}"
+        );
+    }
+
+    #[test]
+    fn render_failure_body_drops_the_duplicated_header_above_a_cut_chain() {
+        // Past the 50-line cap the trace keeps its top header, a marker for
+        // the cut chain and the root cause. The marker sat in the header
+        // block, so the header was judged together with it, never matched the
+        // label, and the message rendered twice.
+        let mut raw = String::from("java.lang.RuntimeException: outer");
+        for i in 0..4 {
+            raw.push_str(&format!("\n\tat com.example.A.m{i}(A.java:{i})"));
+        }
+        raw.push_str("\nCaused by: java.io.IOException: real cause");
+        for i in 0..3 {
+            raw.push_str(&format!("\n\tat com.example.Db.m{i}(Db.java:{i})"));
+        }
+        let trace = stack_trace::process(&raw, &pkgs("com.example"), 5);
+        let f = TestFailure {
+            test_class: "com.example.FooTest".into(),
+            test_method: "bar".into(),
+            kind: FailureKind::Error,
+            message: Some("outer".into()),
+            failure_type: Some("java.lang.RuntimeException".into()),
+            stack_trace: trace,
+            test_output: None,
+        };
+        let mut out = String::new();
+        super::render_failure_block(&mut out, std::slice::from_ref(&f));
+        assert_eq!(out.matches("outer").count(), 1, "{out}");
+        assert!(out.contains("(intermediate frames truncated)"), "{out}");
+        assert!(
+            out.contains("Caused by: java.io.IOException: real cause"),
+            "{out}"
         );
     }
 
