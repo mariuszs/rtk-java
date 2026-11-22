@@ -1112,10 +1112,12 @@ fn failure_body_signature(f: &TestFailure) -> Option<String> {
     if let Some(trace) = &f.stack_trace {
         for (part, line) in trace.lines() {
             let t = line.trim();
+            // A message line is prose whatever it opens with; in the frame
+            // section only what is not a frame (`Suppressed:`, a nested
+            // cause) describes the chain.
             let in_chain = match part {
-                Part::Header | Part::Cause | Part::Message | Part::Frame => {
-                    !(t.starts_with("at ") || t.starts_with("... "))
-                }
+                Part::Header | Part::Cause | Part::Message => true,
+                Part::Frame => !(t.starts_with("at ") || t.starts_with("... ")),
                 Part::MessageElision | Part::Omitted => false,
             };
             if t.is_empty() || !in_chain {
@@ -4599,6 +4601,32 @@ mod tests {
             out.contains("Caused by: java.io.IOException: real cause"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn render_failure_block_keeps_bodies_that_differ_in_a_prose_at_line() {
+        // A message line that opens with `at ` is prose, not a frame
+        // (a220cc86); the signature dropped it like a frame, so two failures
+        // that differ only there read as one and the second body was elided.
+        let failure = |method: &str, line: &str| TestFailure {
+            test_class: "com.example.FooTest".into(),
+            test_method: method.into(),
+            kind: FailureKind::Failure,
+            message: None,
+            failure_type: Some("java.lang.AssertionError".into()),
+            stack_trace: Some(compacted(&format!(
+                "java.lang.AssertionError: rules broken\n{line}\n\tat com.example.FooTest.{method}(FooTest.java:1)"
+            ))),
+            test_output: None,
+        };
+        let failures = [
+            failure("first", "  at the start of the invoice table"),
+            failure("second", "  at the end of the invoice table"),
+        ];
+        let mut out = String::new();
+        super::render_failure_block(&mut out, &failures);
+        assert!(!out.contains("same failure as"), "{out}");
+        assert!(out.contains("at the end of the invoice table"), "{out}");
     }
 
     #[test]
