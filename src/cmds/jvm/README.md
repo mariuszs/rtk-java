@@ -5,6 +5,7 @@
 ## Specifics
 
 - **mvn_cmd.rs** handles Maven (`mvn`), Maven Wrapper (`mvnw`), and Maven Daemon (`mvnd`) commands
+- **mvn_cmd/test_run.rs** is the test run: the stdout parser, which returns a typed outcome rather than text, the Surefire/Failsafe enrichment and the failure render. Both test runners enter through `render_test_run`; the terms are in [GLOSSARY.md](GLOSSARY.md)
 - `rtk mvn`: auto-detects `mvnw` wrapper in project root; falls back to system `mvn`
 - `rtk mvnd`: always invokes the Maven Daemon (`mvnd`) — the wrapper is bypassed because `mvnd` is a separate long-lived JVM daemon; metrics are tracked as `mvnd <goal>` in `rtk gain` so mvn/mvnd savings stay separate
 - `mvn test` uses a state-machine parser (Preamble → Testing → Summary → Done) for 97-99%+ savings on real-world output
@@ -30,6 +31,14 @@ with:
 - Captured stdout + stderr from failing tests only, capped at 2000 chars
   per test and 10000 chars total.
 - File counters in the footer: `(reports: N surefire, M failsafe, K stale files skipped)`.
+
+Only a test run is enriched. Delegated output — a build that failed before
+its tests, a crashed fork, a Maven that died before the reactor, a parallel
+`mvnd` reactor rendered raw — is left as its filter rendered it: no report
+lookup, no footer, no "no XML reports" warning. A build whose tests passed
+and which then failed in a later mojo is rendered per plugin, its test part
+enriched like a passing run's (classes inline under the totals), before the
+failing mojo.
 
 ### Application-package detection
 
@@ -62,7 +71,7 @@ If the summary says `no tests run` but surefire reports are empty or
 absent, rtk emits a diagnostic instead of the silent summary:
 
 ```
-mvn test: 0 tests executed — surefire detected no tests. Check pom.xml (surefire plugin configuration) or run: rtk bypass mvn test
+[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)
 ```
 
 ### Bypass
