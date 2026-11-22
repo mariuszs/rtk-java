@@ -1,0 +1,128 @@
+---
+source: src/cmds/jvm/mvn_cmd.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] Tests run: 3262, Failures: 3, Errors: 20, Skipped: 4
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   com.example.organization.PatchableFieldTest.fromStrings_returns_empty <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     log cannot be resolved
+[ERROR]     at com.example.organization.PatchableFieldTest.fromStrings_returns_empty(PatchableFieldTest.java:12)
+[ERROR]   com.example.organization.PatchableFieldTest.fromStrings_converts_names <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     log cannot be resolved
+[ERROR]     at com.example.organization.PatchableFieldTest.fromStrings_converts_names(PatchableFieldTest.java:20)
+[ERROR]   com.example.organization.PatchableFieldTest.shouldUpdate_false_when_empty <<< FAILURE!
+[ERROR]     ClassCastException: class com.example.organization.PatchableField not an enum
+[ERROR]     at com.example.organization.PatchableFieldTest.shouldUpdate_false_when_empty(PatchableFieldTest.java:36)
+[ERROR]   com.example.organization.PatchableFieldTest.shouldUpdate_true_when_null <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     at com.example.organization.PatchableField.shouldUpdate(PatchableField.java:29)
+[ERROR]   com.example.organization.PatchableFieldTest.shouldUpdateAny_true <<< FAILURE!
+[ERROR]     NullPointerException: Cannot invoke "java.lang.Enum.getDeclaringClass()" because "e1" is null
+[ERROR]     at com.example.organization.PatchableFieldTest.shouldUpdateAny_true(PatchableFieldTest.java:49)
+[ERROR]   com.example.organization.PatchableFieldTest.fromStrings_ignores_unknown <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     log cannot be resolved
+[ERROR]     at com.example.organization.PatchableFieldTest.fromStrings_ignores_unknown(PatchableFieldTest.java:55)
+[ERROR]   com.example.search.SearchReadModelTest.should_get_person_ratings <<< FAILURE!
+[ERROR]     AssertionError:
+[ERROR]     Expecting actual:
+[ERROR]     [("Group1", {SELF=50, SUPERVISOR=35}, 40, null, 3),
+[ERROR]     ("Group2", {SELF=80}, 80, null, 1)]
+[ERROR]     to have size:
+[ERROR]     <1>
+[ERROR]     but had size:
+[ERROR]     <2>
+[ERROR]     at com.example.search.SearchReadModelTest.should_get_person_ratings(SearchReadModelTest.java:85)
+[ERROR]   com.example.search.SearchReadModelTest.should_get_company_ratings <<< FAILURE!
+[ERROR]     AssertJMultipleFailuresError:
+[ERROR]     [List check single element] (1 failure)
+[ERROR]     -- failure 1 --
+[ERROR]     expected: 42
+[ERROR]     but was: 38
+[ERROR]     at com.example.search.SearchReadModelTest.should_get_company_ratings(SearchReadModelTest.java:120)
+[ERROR]   com.example.search.SearchReadModelTest.should_not_include_unknown_skills <<< FAILURE!
+[ERROR]     AssertJMultipleFailuresError:
+[ERROR]     [List check single element] (1 failure)
+[ERROR]     -- failure 1 --
+[ERROR]     expected size: 0 but was: 1
+[ERROR]     at com.example.search.SearchReadModelTest.should_not_include_unknown_skills(SearchReadModelTest.java:150)
+[ERROR]   com.example.integration.ApiIntegrationTest.shouldCreateUser <<< FAILURE!
+[ERROR]     IllegalStateException: ApplicationContext failure threshold (1) exceeded
+[ERROR]     at org.springframework.test.context.cache.DefaultCacheAwareContextLoaderDelegate.loadContext(DefaultCacheAwareContextLoaderDelegate.java:157)
+
+[ERROR]   ... +13 more failures
+
+[hint: 'Unresolved compilation problem' at test runtime = stale IDE-compiled (ECJ/JDTLS) stubs in target/classes; locate: grep -rl "Unresolved compilation" --include=*.class . -- delete them or run mvn clean]
+
+== reports looked for, none found ==
+[ERROR] Tests run: 3262, Failures: 3, Errors: 20, Skipped: 4
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   com.example.organization.PatchableFieldTest.fromStrings_returns_empty <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     log cannot be resolved
+[ERROR]     at com.example.organization.PatchableFieldTest.fromStrings_returns_empty(PatchableFieldTest.java:12)
+[ERROR]   com.example.organization.PatchableFieldTest.fromStrings_converts_names <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     log cannot be resolved
+[ERROR]     at com.example.organization.PatchableFieldTest.fromStrings_converts_names(PatchableFieldTest.java:20)
+[ERROR]   com.example.organization.PatchableFieldTest.shouldUpdate_false_when_empty <<< FAILURE!
+[ERROR]     ClassCastException: class com.example.organization.PatchableField not an enum
+[ERROR]     at com.example.organization.PatchableFieldTest.shouldUpdate_false_when_empty(PatchableFieldTest.java:36)
+[ERROR]   com.example.organization.PatchableFieldTest.shouldUpdate_true_when_null <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     at com.example.organization.PatchableField.shouldUpdate(PatchableField.java:29)
+[ERROR]   com.example.organization.PatchableFieldTest.shouldUpdateAny_true <<< FAILURE!
+[ERROR]     NullPointerException: Cannot invoke "java.lang.Enum.getDeclaringClass()" because "e1" is null
+[ERROR]     at com.example.organization.PatchableFieldTest.shouldUpdateAny_true(PatchableFieldTest.java:49)
+[ERROR]   com.example.organization.PatchableFieldTest.fromStrings_ignores_unknown <<< FAILURE!
+[ERROR]     Error:
+[ERROR]     Unresolved compilation problem:
+[ERROR]     log cannot be resolved
+[ERROR]     at com.example.organization.PatchableFieldTest.fromStrings_ignores_unknown(PatchableFieldTest.java:55)
+[ERROR]   com.example.search.SearchReadModelTest.should_get_person_ratings <<< FAILURE!
+[ERROR]     AssertionError:
+[ERROR]     Expecting actual:
+[ERROR]     [("Group1", {SELF=50, SUPERVISOR=35}, 40, null, 3),
+[ERROR]     ("Group2", {SELF=80}, 80, null, 1)]
+[ERROR]     to have size:
+[ERROR]     <1>
+[ERROR]     but had size:
+[ERROR]     <2>
+[ERROR]     at com.example.search.SearchReadModelTest.should_get_person_ratings(SearchReadModelTest.java:85)
+[ERROR]   com.example.search.SearchReadModelTest.should_get_company_ratings <<< FAILURE!
+[ERROR]     AssertJMultipleFailuresError:
+[ERROR]     [List check single element] (1 failure)
+[ERROR]     -- failure 1 --
+[ERROR]     expected: 42
+[ERROR]     but was: 38
+[ERROR]     at com.example.search.SearchReadModelTest.should_get_company_ratings(SearchReadModelTest.java:120)
+[ERROR]   com.example.search.SearchReadModelTest.should_not_include_unknown_skills <<< FAILURE!
+[ERROR]     AssertJMultipleFailuresError:
+[ERROR]     [List check single element] (1 failure)
+[ERROR]     -- failure 1 --
+[ERROR]     expected size: 0 but was: 1
+[ERROR]     at com.example.search.SearchReadModelTest.should_not_include_unknown_skills(SearchReadModelTest.java:150)
+[ERROR]   com.example.integration.ApiIntegrationTest.shouldCreateUser <<< FAILURE!
+[ERROR]     IllegalStateException: ApplicationContext failure threshold (1) exceeded
+
+[ERROR]   ... +13 more failures
+
+[hint: 'Unresolved compilation problem' at test runtime = stale IDE-compiled (ECJ/JDTLS) stubs in target/classes; locate: grep -rl "Unresolved compilation" --include=*.class . -- delete them or run mvn clean]
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

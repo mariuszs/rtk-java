@@ -357,14 +357,7 @@ fn run_tests_like(
         eprintln!("Running: {binary} {goal_str} {}", args.join(" "));
     }
 
-    let started_at = std::time::SystemTime::now();
-    let cwd = crate::core::user_dirs::current_dir().unwrap_or_else(|e| {
-        eprintln!("rtk {binary}: could not determine cwd: {e}");
-        std::path::PathBuf::from(".")
-    });
-    let app_pkgs = crate::cmds::jvm::pom_groupid::detect(&cwd);
-
-    let cwd_for_filter = cwd.clone();
+    let ctx = RunContext::for_run(binary, true);
 
     let (tool_name, tee_label) = mvn_labels(binary, goal_str, goal.tee_slug());
     let tee_label_for_filter = tee_label.clone();
@@ -373,14 +366,7 @@ fn run_tests_like(
         &tool_name,
         &display_args(args),
         move |raw: &str| {
-            // Thread `app_packages` into the stdout parser so its framework
-            // frame filtering matches the XML enrichment's behavior — keeps
-            // the fallback (no XML reports) format consistent with XML output.
-            let filtered = filter_mvn_tests_with_goal(raw, goal_str, &app_pkgs);
-            let scope = ReportScope::for_run(started_at, raw);
-            let enriched =
-                enrich_with_reports(&filtered, &cwd_for_filter, scope, &app_pkgs, goal_str);
-            finalize_enriched(enriched, &tee_label_for_filter)
+            finalize_enriched(render_test_run(raw, goal_str, &ctx), &tee_label_for_filter)
         },
         runner::RunOptions::with_tee(&tee_label),
     )
@@ -1207,13 +1193,7 @@ fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32
         eprintln!("Running: {binary} {} (multi-goal)", run_args.join(" "));
     }
 
-    let started_at = std::time::SystemTime::now();
-    let cwd = crate::core::user_dirs::current_dir().unwrap_or_else(|e| {
-        eprintln!("rtk {binary}: could not determine cwd: {e}");
-        std::path::PathBuf::from(".")
-    });
-    let app_pkgs = crate::cmds::jvm::pom_groupid::detect(&cwd);
-    let enrich = chain_runs_tests(&goals);
+    let ctx = RunContext::for_run(binary, chain_runs_tests(&goals));
     let test_goal = if goals
         .iter()
         .any(|g| g == "verify" || g == "integration-test")
@@ -1233,10 +1213,10 @@ fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32
             if multi_goal_needs_raw(raw) {
                 return raw.to_string();
             }
-            let mut parts = filter_segments(raw, &app_pkgs);
-            if enrich && !parts.tests.trim().is_empty() {
-                let scope = ReportScope::for_run(started_at, raw);
-                let enriched = enrich_with_reports(&parts.tests, &cwd, scope, &app_pkgs, test_goal);
+            let mut parts = filter_segments(raw, &ctx.app_packages);
+            if !parts.tests.trim().is_empty() {
+                let filtered = std::mem::take(&mut parts.tests);
+                let enriched = enrich_test_text(filtered, raw, test_goal, &ctx);
                 parts.tests = finalize_enriched(enriched, &tee_label_for_filter);
             }
             compose_multi(&parts, &header)
@@ -1503,6 +1483,72 @@ fn collect_reports(
         }
     }
     merged
+}
+
+/// What rendering a test run needs from outside its output: read once by the
+/// runner, so the render itself stays pure apart from reading the reports.
+pub(crate) struct RunContext {
+    /// Application packages (`pom_groupid::detect`); empty keeps the legacy
+    /// framework-frame whitelist alone.
+    pub(crate) app_packages: Vec<String>,
+    /// Where to look for this run's Surefire/Failsafe reports. `None` renders
+    /// the stdout alone and never looks — a piped log, an audit, a test of the
+    /// text path.
+    pub(crate) reports: Option<ReportLookup>,
+}
+
+/// Where a run's reports live and when the run started (see [`ReportScope`]).
+pub(crate) struct ReportLookup {
+    pub(crate) root: PathBuf,
+    pub(crate) started_at: std::time::SystemTime,
+}
+
+impl RunContext {
+    /// Context of a run about to start in the user's working directory.
+    fn for_run(binary: MvnBinary, look_for_reports: bool) -> Self {
+        let started_at = std::time::SystemTime::now();
+        let root = crate::core::user_dirs::current_dir().unwrap_or_else(|e| {
+            eprintln!("rtk {binary}: could not determine cwd: {e}");
+            PathBuf::from(".")
+        });
+        let app_packages = crate::cmds::jvm::pom_groupid::detect(&root);
+        Self {
+            app_packages,
+            reports: look_for_reports.then_some(ReportLookup { root, started_at }),
+        }
+    }
+
+    /// No application packages, no reports: the stdout alone.
+    #[cfg(test)]
+    pub(crate) fn text_only() -> Self {
+        Self {
+            app_packages: Vec::new(),
+            reports: None,
+        }
+    }
+}
+
+/// Render a test run's stdout: the text filter, then — when the context says
+/// where — this run's XML reports. The one entry the test runners share.
+fn render_test_run(raw: &str, goal: &str, ctx: &RunContext) -> Enriched {
+    let filtered = filter_mvn_tests_with_goal(raw, goal, &ctx.app_packages);
+    enrich_test_text(filtered, raw, goal, ctx)
+}
+
+/// The report half of [`render_test_run`], for a caller that rendered the
+/// test text itself (a multi-goal run's test segments).
+fn enrich_test_text(filtered: String, raw: &str, goal: &str, ctx: &RunContext) -> Enriched {
+    match &ctx.reports {
+        None => Enriched {
+            text: filtered,
+            digest: None,
+            reference: false,
+        },
+        Some(lookup) => {
+            let scope = ReportScope::for_run(lookup.started_at, raw);
+            enrich_with_reports(&filtered, &lookup.root, scope, &ctx.app_packages, goal)
+        }
+    }
 }
 
 /// Result of enrichment: the (possibly extended) text summary plus optional
@@ -2456,12 +2502,12 @@ fn has_stale_ecj_failures(r: Option<&SurefireResult>) -> bool {
 /// Filter `mvn test` output using a state machine parser.
 #[cfg(test)]
 pub(crate) fn filter_mvn_test(output: &str) -> String {
-    filter_mvn_tests_with_goal(output, "test", &[])
+    render_test_run(output, "test", &RunContext::text_only()).text
 }
 
 #[cfg(test)]
 pub(crate) fn filter_mvn_verify(output: &str) -> String {
-    filter_mvn_tests_with_goal(output, "verify", &[])
+    render_test_run(output, "verify", &RunContext::text_only()).text
 }
 
 /// Render the `[ERROR]` block of a Maven run that never reached the reactor.
@@ -7442,6 +7488,244 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             "passing verify run should not say FAILURE, got: {}",
             output
         );
+    }
+
+    /// Every captured `mvn test` / `mvn verify` run rendered through the seam
+    /// both test runners share, pinned byte for byte: the stdout alone, then
+    /// with reports looked for and none found, then — where the capture came
+    /// with its own XML — with those reports in scope. The text, the digest
+    /// written beside the tee log and the reference flag are all pinned.
+    #[test]
+    fn test_run_render_golden() {
+        type Reports = &'static [(&'static str, &'static str)];
+        let runs: &[(&str, &str, Reports)] = &[
+            (
+                "mvn_test_archunit_assertj_raw",
+                include_str!("../../../tests/fixtures/mvn_test_archunit_assertj_raw.txt"),
+                &[
+                    (
+                        "TEST-com.example.ApiArchTest.xml",
+                        include_str!(
+                            "../../../tests/fixtures/surefire_xml/TEST-com.example.ApiArchTest.xml"
+                        ),
+                    ),
+                    (
+                        "TEST-com.example.ImportsTest.xml",
+                        include_str!(
+                            "../../../tests/fixtures/surefire_xml/TEST-com.example.ImportsTest.xml"
+                        ),
+                    ),
+                ],
+            ),
+            (
+                "mvn_test_compile_bad_class_files_raw",
+                include_str!("../../../tests/fixtures/mvn_test_compile_bad_class_files_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_compile_fail_slice_raw",
+                include_str!("../../../tests/fixtures/mvn_test_compile_fail_slice_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_compile_failure",
+                include_str!("../../../tests/fixtures/mvn_test_compile_failure.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_compile_liquibase_changeset_records_raw",
+                include_str!(
+                    "../../../tests/fixtures/mvn_test_compile_liquibase_changeset_records_raw.txt"
+                ),
+                &[],
+            ),
+            (
+                "mvn_test_compile_overload_failure",
+                include_str!("../../../tests/fixtures/mvn_test_compile_overload_failure.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_compile_plugin_realm_dump_raw",
+                include_str!("../../../tests/fixtures/mvn_test_compile_plugin_realm_dump_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_compile_repeated_errors_raw",
+                include_str!("../../../tests/fixtures/mvn_test_compile_repeated_errors_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_compilefail_eval",
+                include_str!("../../../tests/fixtures/mvn_test_compilefail_eval.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_fail_auth",
+                include_str!("../../../tests/fixtures/mvn_test_fail_auth.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_fail_caused_by",
+                include_str!("../../../tests/fixtures/mvn_test_fail_caused_by.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_fail_slice_raw",
+                include_str!("../../../tests/fixtures/mvn_test_fail_slice_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_failure_stack_isolation",
+                include_str!("../../../tests/fixtures/mvn_test_failure_stack_isolation.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_forked_vm_crash",
+                include_str!("../../../tests/fixtures/mvn_test_forked_vm_crash.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_large_suite",
+                include_str!("../../../tests/fixtures/mvn_test_large_suite.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_many_failures",
+                include_str!("../../../tests/fixtures/mvn_test_many_failures.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_multifail_slice_raw",
+                include_str!("../../../tests/fixtures/mvn_test_multifail_slice_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_multimodule",
+                include_str!("../../../tests/fixtures/mvn_test_multimodule.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_no_matching_tests",
+                include_str!("../../../tests/fixtures/mvn_test_no_matching_tests.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_pass_large_ansi",
+                include_str!("../../../tests/fixtures/mvn_test_pass_large_ansi.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_pass_mavenmcp",
+                include_str!("../../../tests/fixtures/mvn_test_pass_mavenmcp.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_pass_slice_raw",
+                include_str!("../../../tests/fixtures/mvn_test_pass_slice_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_quiet_contract_plugin_raw",
+                include_str!("../../../tests/fixtures/mvn_test_quiet_contract_plugin_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_reactor_fail",
+                include_str!("../../../tests/fixtures/mvn_test_reactor_fail.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_reactor_module_failure",
+                include_str!("../../../tests/fixtures/mvn_test_reactor_module_failure.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_reactor_pass",
+                include_str!("../../../tests/fixtures/mvn_test_reactor_pass.txt"),
+                &[],
+            ),
+            (
+                "mvn_test_spock_long_assertion_raw",
+                include_str!("../../../tests/fixtures/mvn_test_spock_long_assertion_raw.txt"),
+                &[(
+                    "TEST-com.example.api.v2.candidate.CandidatesDocumentationV2Spec.xml",
+                    include_str!(
+                        "../../../tests/fixtures/surefire_xml/TEST-com.example.api.v2.candidate.CandidatesDocumentationV2Spec.xml"
+                    ),
+                )],
+            ),
+            (
+                "mvn_test_stdout_results_line_raw",
+                include_str!("../../../tests/fixtures/mvn_test_stdout_results_line_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_verify_auth",
+                include_str!("../../../tests/fixtures/mvn_verify_auth.txt"),
+                &[],
+            ),
+            (
+                "mvn_verify_green_tests_then_exec_failure_slice_raw",
+                include_str!(
+                    "../../../tests/fixtures/mvn_verify_green_tests_then_exec_failure_slice_raw.txt"
+                ),
+                &[],
+            ),
+            (
+                "mvn_verify_quiet_springboot_logs_raw",
+                include_str!("../../../tests/fixtures/mvn_verify_quiet_springboot_logs_raw.txt"),
+                &[],
+            ),
+            (
+                "mvn_verify_werror_raw_type_raw",
+                include_str!("../../../tests/fixtures/mvn_verify_werror_raw_type_raw.txt"),
+                &[],
+            ),
+        ];
+        for (name, raw, reports) in runs {
+            let goal = if name.starts_with("mvn_verify") {
+                "verify"
+            } else {
+                "test"
+            };
+            let mut out = String::from("== stdout alone ==\n");
+            out.push_str(&render_test_run(raw, goal, &RunContext::text_only()).text);
+
+            let empty = tempfile::tempdir().expect("tempdir");
+            out.push_str("\n\n== reports looked for, none found ==\n");
+            out.push_str(&golden_render(raw, goal, empty.path()));
+
+            if !reports.is_empty() {
+                let root = tempfile::tempdir().expect("tempdir");
+                let dir = root.path().join("target/surefire-reports");
+                std::fs::create_dir_all(&dir).expect("report dir");
+                for (file, xml) in *reports {
+                    std::fs::write(dir.join(file), xml).expect("write report");
+                }
+                out.push_str("\n\n== this run's reports in scope ==\n");
+                out.push_str(&golden_render(raw, goal, root.path()));
+            }
+            insta::with_settings!({ snapshot_suffix => *name }, {
+                insta::assert_snapshot!(out);
+            });
+        }
+    }
+
+    fn golden_render(raw: &str, goal: &str, root: &Path) -> String {
+        let ctx = RunContext {
+            app_packages: pkgs("com.example"),
+            reports: Some(ReportLookup {
+                root: root.to_path_buf(),
+                started_at: std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+            }),
+        };
+        let enriched = render_test_run(raw, goal, &ctx);
+        format!(
+            "{}\n-- reference line: {}\n-- digest:\n{}",
+            enriched.text,
+            enriched.reference,
+            enriched.digest.as_deref().unwrap_or("(none)")
+        )
     }
 
     /// Helper: tempdir with N copies of the real UsersTest fixture under

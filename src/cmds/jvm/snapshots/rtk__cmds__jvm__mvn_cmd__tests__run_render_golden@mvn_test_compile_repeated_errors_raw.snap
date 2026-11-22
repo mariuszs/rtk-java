@@ -1,0 +1,37 @@
+---
+source: src/cmds/jvm/mvn_cmd.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/toolkit/src/test/java/com/example/jwt/ConsentScopesTest.java:[8,30] cannot find symbol
+symbol:   variable ConsentScopes
+location: class com.example.jwt.ConsentScopesTest
+[ERROR]   ... +2 more at [13,30] [18,30]
+[ERROR] /home/user/toolkit/src/test/java/com/example/jwt/ConsentScopesTest.java:[23,29] package ConsentScopes does not exist
+[ERROR]   ... +2 more at [27,29] [31,29]
+[ERROR] /home/user/toolkit/src/test/java/com/example/jwt/JwtFilterTest.java:[14,24] reference to scopedToken is ambiguous
+both method scopedToken(java.lang.String...) in com.example.jwt.JwtFilterTest and method scopedToken(java.lang.String,java.lang.String...) in com.example.jwt.JwtFilterTest match
+[ERROR]   ... +4 more at [19,24] [24,24] [29,24] [34,39]
+[INFO] 11 errors
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:testCompile (default-testCompile) on project toolkit: Compilation failure: Compilation failure:
+
+== reports looked for, none found ==
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/toolkit/src/test/java/com/example/jwt/ConsentScopesTest.java:[8,30] cannot find symbol
+symbol:   variable ConsentScopes
+location: class com.example.jwt.ConsentScopesTest
+[ERROR]   ... +2 more at [13,30] [18,30]
+[ERROR] /home/user/toolkit/src/test/java/com/example/jwt/ConsentScopesTest.java:[23,29] package ConsentScopes does not exist
+[ERROR]   ... +2 more at [27,29] [31,29]
+[ERROR] /home/user/toolkit/src/test/java/com/example/jwt/JwtFilterTest.java:[14,24] reference to scopedToken is ambiguous
+both method scopedToken(java.lang.String...) in com.example.jwt.JwtFilterTest and method scopedToken(java.lang.String,java.lang.String...) in com.example.jwt.JwtFilterTest match
+[ERROR]   ... +4 more at [19,24] [24,24] [29,24] [34,39]
+[INFO] 11 errors
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:testCompile (default-testCompile) on project toolkit: Compilation failure: Compilation failure:
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

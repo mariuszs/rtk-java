@@ -1,0 +1,25 @@
+---
+source: src/cmds/jvm/mvn_cmd.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] Tests run: 8, Failures: 1, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   com.example.service.UserServiceTest.testCreateUser_DuplicateEmail <<< FAILURE!
+[ERROR]     AssertionError: Expected IllegalArgumentException for duplicate email but got no exception
+[ERROR]     at com.example.service.UserServiceTest.testCreateUser_DuplicateEmail(UserServiceTest.java:87)
+
+== reports looked for, none found ==
+[ERROR] Tests run: 8, Failures: 1, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   com.example.service.UserServiceTest.testCreateUser_DuplicateEmail <<< FAILURE!
+[ERROR]     AssertionError: Expected IllegalArgumentException for duplicate email but got no exception
+[ERROR]     at com.example.service.UserServiceTest.testCreateUser_DuplicateEmail(UserServiceTest.java:87)
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

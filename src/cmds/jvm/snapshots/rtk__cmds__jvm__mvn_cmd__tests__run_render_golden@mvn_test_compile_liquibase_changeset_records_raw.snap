@@ -1,0 +1,12 @@
+---
+source: src/cmds/jvm/mvn_cmd.rs
+expression: out
+---
+== stdout alone ==
+[WARNING] No tests were executed!
+
+== reports looked for, none found ==
+[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)
+-- reference line: false
+-- digest:
+(none)

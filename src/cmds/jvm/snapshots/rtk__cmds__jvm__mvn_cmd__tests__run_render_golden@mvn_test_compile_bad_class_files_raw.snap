@@ -1,0 +1,43 @@
+---
+source: src/cmds/jvm/mvn_cmd.rs
+expression: out
+---
+== stdout alone ==
+[INFO] Some messages have been simplified; recompile with -Xdiags:verbose to get full output
+[INFO] 6 warnings
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/Events.java:[3,40] cannot access io.github.example.epicloop.core.RunEvent
+bad class file: /home/user/project/core/target/classes/io/github/example/epicloop/core/RunEvent.class
+unable to access file: java.nio.file.NoSuchFileException: /home/user/project/core/target/classes/io/github/example/epicloop/core/RunEvent.class
+Please remove or make sure it appears in the correct subdirectory of the classpath.
+[ERROR]   ... +10 more cannot access: bad class file, unable to access file: java.nio.file.NoSuchFileException (in 4 files)
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/Events.java:[31,16] cannot find symbol
+symbol:   class PhaseStarted
+location: class io.github.example.epicloop.core.Events
+[ERROR]   ... +87 more cannot find symbol (in 6 files)
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/UnitLoopTest.java:[379,63] package RecoveryFailed does not exist
+[INFO] 100 errors
+[ERROR] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-cli) on project epic-loop-core: Compilation failure: Compilation failure:
+
+== reports looked for, none found ==
+[INFO] Some messages have been simplified; recompile with -Xdiags:verbose to get full output
+[INFO] 6 warnings
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/Events.java:[3,40] cannot access io.github.example.epicloop.core.RunEvent
+bad class file: /home/user/project/core/target/classes/io/github/example/epicloop/core/RunEvent.class
+unable to access file: java.nio.file.NoSuchFileException: /home/user/project/core/target/classes/io/github/example/epicloop/core/RunEvent.class
+Please remove or make sure it appears in the correct subdirectory of the classpath.
+[ERROR]   ... +10 more cannot access: bad class file, unable to access file: java.nio.file.NoSuchFileException (in 4 files)
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/Events.java:[31,16] cannot find symbol
+symbol:   class PhaseStarted
+location: class io.github.example.epicloop.core.Events
+[ERROR]   ... +87 more cannot find symbol (in 6 files)
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/UnitLoopTest.java:[379,63] package RecoveryFailed does not exist
+[INFO] 100 errors
+[ERROR] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-cli) on project epic-loop-core: Compilation failure: Compilation failure:
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)
