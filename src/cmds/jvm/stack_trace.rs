@@ -493,6 +493,29 @@ impl Trace {
         }
         out
     }
+
+    /// The top exception's header and message lines as text, without the
+    /// markers rtk put in them: the header line without the `...` a cut left
+    /// on it, the message elision markers left out. A cut header is then a
+    /// prefix of what the exception said.
+    pub(crate) fn header_text(&self) -> Vec<&str> {
+        match self.entries.first() {
+            Some(Entry::Header {
+                line,
+                cause: false,
+                message,
+                ..
+            }) => std::iter::once(line.as_str())
+                .chain(
+                    message
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|l| !is_message_elision(l)),
+                )
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl std::fmt::Display for Trace {

@@ -888,11 +888,11 @@ fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: O
         .iter()
         .take_while(|(part, _)| matches!(part, Part::Header | Part::Message | Part::MessageElision))
         .count();
-    let header: Vec<&str> = lines[..header_len]
-        .iter()
-        .filter(|(part, _)| *part != Part::MessageElision)
-        .map(|(_, l)| l.as_ref())
-        .collect();
+    let header = f
+        .stack_trace
+        .as_ref()
+        .map(Trace::header_text)
+        .unwrap_or_default();
     let skip = if header_len > 0 && header_duplicates_label(&header, f) {
         header_len
     } else {
@@ -1007,6 +1007,13 @@ fn trim_blank_edges<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
 /// message is either empty or a prefix of the label's (surefire truncates the
 /// message attribute with a trailing `...`, and the untruncated header must
 /// then survive).
+///
+/// `header` is the trace's text without rtk's markers (`Trace::header_text`):
+/// a wrapper header cut at 200 chars of `type: message` keeps less of the
+/// message than the label, cut at 200 chars of the message alone, and is then
+/// a prefix of it. Spring's `Failed to load ApplicationContext for [...]`
+/// rendered twice on every context failure while the cut header's `...` was
+/// compared as text.
 ///
 /// A multi-line message is judged line by line: the label and the header
 /// are capped separately, so past 16 lines each elides a different middle
@@ -4600,6 +4607,78 @@ mod tests {
         assert!(
             out.contains("Caused by: java.io.IOException: real cause"),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn render_failure_body_drops_a_cut_header_the_label_already_carries() {
+        // Spring's context failure message runs past 200 chars. The label cuts
+        // the message there, the wrapper header cuts `type: message` there —
+        // ~33 chars earlier — so the header's text never sat inside the label
+        // and the message rendered twice on every context failure (2026-11-22
+        // auth `AuthPropertiesTest`).
+        let message = "Failed to load ApplicationContext for [WebMergedContextConfiguration@24e80cdd \
+            testClass = com.example.app.AuthPropertiesTest, locations = [], classes = \
+            [com.example.AuthApplication], contextInitializerClasses = [], activeProfiles = [\"test\"]]";
+        let mut raw = format!("java.lang.IllegalStateException: {message}");
+        for i in 0..60 {
+            raw.push_str(&format!(
+                "\n\tat org.springframework.test.F{i}.m(F.java:{i})"
+            ));
+        }
+        raw.push_str(
+            "\nCaused by: org.springframework.beans.factory.NoSuchBeanDefinitionException: \
+             No qualifying bean of type 'com.example.app.GrantRepository' available",
+        );
+        raw.push_str("\n\tat com.example.app.Config.grants(Config.java:12)");
+        let f = TestFailure {
+            test_class: "com.example.app.AuthPropertiesTest".into(),
+            test_method: "shouldReturnEmptyForUnconfiguredDomain".into(),
+            kind: FailureKind::Error,
+            message: Some(stack_trace::truncate_header(message)),
+            failure_type: Some("java.lang.IllegalStateException".into()),
+            stack_trace: stack_trace::process(&raw, &pkgs("com.example"), 50),
+            test_output: None,
+        };
+        let mut out = String::new();
+        super::render_failure_block(&mut out, std::slice::from_ref(&f));
+        assert_eq!(
+            out.matches("Failed to load ApplicationContext").count(),
+            1,
+            "the message must be rendered once:\n{out}"
+        );
+        assert!(
+            out.contains("NoSuchBeanDefinitionException") && out.contains("Config.java:12"),
+            "the cause must survive:\n{out}"
+        );
+    }
+
+    #[test]
+    fn render_failure_body_keeps_a_root_header_longer_than_the_cut_label() {
+        // The other side of the cut: a lone exception is its own root cause,
+        // whose header keeps up to 600 chars. Past the label's 200 it says
+        // more than the label, and stays.
+        let message = format!("Status expected:<400> but was:<200> {}", "x".repeat(250));
+        let f = TestFailure {
+            test_class: "com.example.FooTest".into(),
+            test_method: "bar".into(),
+            kind: FailureKind::Failure,
+            message: Some(stack_trace::truncate_header(&message)),
+            failure_type: Some("java.lang.AssertionError".into()),
+            stack_trace: stack_trace::process(
+                &format!(
+                    "java.lang.AssertionError: {message}\n\tat com.example.FooTest.bar(FooTest.java:1)"
+                ),
+                &pkgs("com.example"),
+                50,
+            ),
+            test_output: None,
+        };
+        let mut out = String::new();
+        super::render_failure_block(&mut out, std::slice::from_ref(&f));
+        assert!(
+            out.contains(&format!("java.lang.AssertionError: {message}")),
+            "a header that says more than the label must stay:\n{out}"
         );
     }
 
