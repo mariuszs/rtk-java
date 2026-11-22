@@ -7728,6 +7728,139 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
     }
 
+    /// Class names a run announces, for `tmp_with_reports(n)`'s `Suite{i}Test`
+    /// reports (their file names carry `com.example.`, not the class's package).
+    const SUITES: [&str; 8] = [
+        "com.example.Suite0Test",
+        "com.example.Suite1Test",
+        "com.example.Suite2Test",
+        "com.example.Suite3Test",
+        "com.example.Suite4Test",
+        "com.example.Suite5Test",
+        "com.example.Suite6Test",
+        "com.example.Suite7Test",
+    ];
+
+    /// One test plugin's console section, in Surefire's own shape: marker,
+    /// `T E S T S` banner, a `Running`/`Tests run:` pair per class, the
+    /// `Results:` block and its aggregate line. `classes` are the passing
+    /// classes the run announces, `failing` are `(<fqcn>.<method>, message)`
+    /// pairs (announced too); `totals` is `[run, failures, errors, skipped]`
+    /// and is the line the filter reads — the per-class lines are filler. A
+    /// section with no classes is a plugin with nothing to run.
+    fn test_section(
+        plugin: &str,
+        classes: &[&str],
+        failing: &[(&str, &str)],
+        totals: [u32; 4],
+    ) -> String {
+        let (goal, id) = if plugin == "failsafe" {
+            ("integration-test", "default")
+        } else {
+            ("test", "default-test")
+        };
+        let [run, failures, errors, skipped] = totals;
+        let tag = if failures + errors > 0 {
+            "ERROR"
+        } else {
+            "INFO"
+        };
+        let mut s =
+            format!("[INFO]\n[INFO] --- maven-{plugin}-plugin:3.2.5:{goal} ({id}) @ app ---\n");
+        if classes.is_empty() && failing.is_empty() {
+            s.push_str("[INFO] No tests to run.\n");
+            return s;
+        }
+        s.push_str("[INFO]\n[INFO] -------------------------------------------------------\n");
+        s.push_str(
+            "[INFO]  T E S T S\n[INFO] -------------------------------------------------------\n",
+        );
+        for class in classes {
+            s.push_str(&format!(
+                "[INFO] Running {class}\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in {class}\n"
+            ));
+        }
+        let kind = if failures > 0 { "FAILURE" } else { "ERROR" };
+        for (test, message) in failing {
+            let class = test.rsplit_once('.').expect("<fqcn>.<method>").0;
+            s.push_str(&format!(
+                "[INFO] Running {class}\n[ERROR] Tests run: 1, Failures: {f}, Errors: {e}, Skipped: 0, Time elapsed: 0.033 s <<< {kind}! -- in {class}\n\
+                 [ERROR] {test} -- Time elapsed: 0.025 s <<< {kind}!\n\
+                 org.opentest4j.AssertionFailedError: {message}\n\
+                 \tat {test}({simple}.java:25)\n\n",
+                f = u32::from(failures > 0),
+                e = u32::from(failures == 0),
+                simple = class.rsplit('.').next().unwrap_or(class),
+            ));
+        }
+        s.push_str("[INFO]\n[INFO] Results:\n[INFO]\n");
+        if !failing.is_empty() {
+            s.push_str(if failures > 0 {
+                "[ERROR] Failures:\n"
+            } else {
+                "[ERROR] Errors:\n"
+            });
+            for (test, message) in failing {
+                let (class, method) = test.rsplit_once('.').expect("<fqcn>.<method>");
+                let simple = class.rsplit('.').next().unwrap_or(class);
+                s.push_str(&format!("[ERROR]   {simple}.{method}:25 {message}\n"));
+            }
+            s.push_str("[INFO]\n");
+        }
+        s.push_str(&format!(
+            "[{tag}] Tests run: {run}, Failures: {failures}, Errors: {errors}, Skipped: {skipped}\n[INFO]\n"
+        ));
+        s
+    }
+
+    /// A whole Maven run around test sections: the `Scanning` header, the
+    /// sections, and the `BUILD SUCCESS`/`BUILD FAILURE` footer (with the
+    /// `Failed to execute goal` line a failed run ends on).
+    fn build_log(sections: &[String], ok: bool) -> String {
+        let mut s = String::from("[INFO] Scanning for projects...\n[INFO] Building app 1.0\n");
+        for section in sections {
+            s.push_str(section);
+        }
+        let rule =
+            "[INFO] ------------------------------------------------------------------------\n";
+        s.push_str(rule);
+        s.push_str(if ok {
+            "[INFO] BUILD SUCCESS\n"
+        } else {
+            "[INFO] BUILD FAILURE\n"
+        });
+        s.push_str(rule);
+        s.push_str("[INFO] Total time:  2.345 s\n[INFO] Finished at: 2026-11-22T10:00:00Z\n");
+        s.push_str(rule);
+        if !ok {
+            s.push_str("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project app: There are test failures.\n");
+        }
+        s
+    }
+
+    /// Console output of a run with a single test plugin (see [`test_section`]).
+    fn surefire_stdout(
+        plugin: &str,
+        classes: &[&str],
+        failing: &[(&str, &str)],
+        totals: [u32; 4],
+    ) -> String {
+        let ok = totals[1] + totals[2] == 0;
+        build_log(&[test_section(plugin, classes, failing, totals)], ok)
+    }
+
+    /// Context of a run that started a minute ago in `root`: its reports
+    /// are fresh, and `app_packages` is `com.example`.
+    fn run_in(root: &Path) -> RunContext {
+        RunContext {
+            app_packages: pkgs("com.example"),
+            reports: Some(ReportLookup {
+                root: root.to_path_buf(),
+                started_at: std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+            }),
+        }
+    }
+
     /// Helper: tempdir with N copies of the real UsersTest fixture under
     /// target/surefire-reports, class names made distinct.
     fn tmp_with_reports(n: usize) -> tempfile::TempDir {
@@ -7751,14 +7884,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn enrich_pass_small_run_inlines_classes_and_carries_digest() {
         let tmp = tmp_with_reports(2);
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &SUITES[..2], &[], [24, 0, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         // Inline breakdown is rendered in surefire's own line shape, not the
         // old compact "Suite0Test:" form.
         assert!(
@@ -7780,14 +7907,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // class breakdown must slot in before it so BUILD SUCCESS stays the
         // final line (agents `tail` the output expecting the footer last).
         let tmp = tmp_with_reports(2);
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &SUITES[..2], &[], [24, 0, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(
             out.text
                 .contains("[INFO] Tests run: 5 -- in com.example.auth.user.Suite0Test"),
@@ -7805,9 +7926,9 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn enrich_pass_large_run_defers_to_digest() {
         let tmp = tmp_with_reports(6);
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let raw = surefire_stdout("surefire", &SUITES[..6], &[], [72, 0, 0, 0]);
         let text = "[INFO] Tests run: 72, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS";
-        let out = super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "test");
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert_eq!(out.text, text);
         assert!(out.reference);
         let digest = out.digest.expect("digest for large run");
@@ -7826,14 +7947,9 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // prefix gate and exercises the `passing && digest.is_none()`
         // passthrough branch instead of the early non-prefixed exit.
         let tmp = tempfile::tempdir().unwrap();
+        let raw = surefire_stdout("surefire", &SUITES[..2], &[], [42, 0, 0, 0]);
         let text = "[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS";
-        let out = super::enrich_with_reports(
-            text,
-            tmp.path(),
-            std::time::SystemTime::now(),
-            &pkgs("com.example"),
-            "test",
-        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert_eq!(out.text, text);
         assert_eq!(out.digest, None);
     }
@@ -7852,14 +7968,13 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             ),
         )
         .unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 8\n[INFO] BUILD SUCCESS",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
+        let raw = surefire_stdout(
+            "surefire",
+            &["com.example.MicrosoftEntraIdClient2Test"],
+            &[],
+            [13, 0, 0, 8],
         );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(out.digest.is_some());
         let digest = out.digest.unwrap();
         assert!(
@@ -7885,14 +8000,16 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             ),
         )
         .unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[(
+                "com.example.audit.SecurityLogServiceTest.loggedInFailed_storesTheReason",
+                "Wanted but not invoked:",
+            )],
+            [1, 1, 0, 0],
         );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert_eq!(
             out.text.matches("Wanted but not invoked:").count(),
             1,
@@ -7926,14 +8043,22 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             ),
         )
         .unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[
+                (
+                    "com.example.purge.PurgeClientTest.should_map_io_error_to_unavailable",
+                    "Expecting actual throwable to be an instance of: java.io.IOException",
+                ),
+                (
+                    "com.example.purge.PurgeClientTest.should_report_a_start_without_an_answer_as_unavailable",
+                    "Expecting actual throwable to be an instance of: java.io.IOException",
+                ),
+            ],
+            [2, 2, 0, 0],
         );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         let text = &out.text;
         // The throw site still lands once per test, as part of the trace.
         assert_eq!(
@@ -7979,22 +8104,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             ),
         )
         .unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[ERROR] Tests run: 8, Failures: 8, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
-        )
-        .text;
-
-        assert!(
-            out.len() <= RENDER_BUDGET,
-            "render must fit the host's window ({} chars):\n{out}",
-            out.len()
-        );
-        for (method, email) in [
+        let cases = [
             ("should_pick_the_work_email_from_a_pathless_patch", "a"),
             (
                 "should_converge_when_userName_is_patched_onto_a_user_holding_mail",
@@ -8018,7 +8128,26 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
                 "g",
             ),
             ("should_clear_the_work_email_on_a_remove_patch", "h"),
-        ] {
+        ];
+        let tests: Vec<String> = cases
+            .iter()
+            .map(|(method, _)| {
+                format!("com.example.scim.ScimUserControllerIntegrationTest.{method}")
+            })
+            .collect();
+        let failing: Vec<(&str, &str)> = tests
+            .iter()
+            .map(|test| (test.as_str(), "expected: <409> but was: <200>"))
+            .collect();
+        let raw = surefire_stdout("surefire", &[], &failing, [8, 8, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path())).text;
+
+        assert!(
+            out.len() <= RENDER_BUDGET,
+            "render must fit the host's window ({} chars):\n{out}",
+            out.len()
+        );
+        for (method, email) in cases {
             assert!(
                 out.contains(&format!(
                     "[ERROR]   com.example.scim.ScimUserControllerIntegrationTest.{method} <<< FAILURE!"
@@ -8060,15 +8189,22 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             two,
         )
         .unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
-        )
-        .text;
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[
+                (
+                    "com.example.scim.ScimUserControllerIntegrationTest.should_pick_the_work_email_from_a_pathless_patch",
+                    "expected: <409> but was: <200>",
+                ),
+                (
+                    "com.example.scim.ScimUserControllerIntegrationTest.should_clear_the_work_email_on_a_remove_patch",
+                    "expected: <409> but was: <200>",
+                ),
+            ],
+            [2, 2, 0, 0],
+        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path())).text;
         assert!(out.contains("<<< FAILURE!"), "{out}");
         assert!(!out.contains("lines truncated)"), "{out}");
     }
@@ -8076,14 +8212,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn enrich_no_tests_with_no_reports_emits_red_flag() {
         let tmp = tempfile::tempdir().unwrap();
-        let text = "[WARNING] No tests were executed!";
-        let out = super::enrich_with_reports(
-            text,
-            tmp.path(),
-            std::time::SystemTime::now(),
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &[], &[], [0, 0, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(
             out.text.contains("No tests were executed"),
             "got: {}",
@@ -8098,14 +8228,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // must emit the same `[WARNING] No tests were executed!` line as test,
         // with no synthetic `mvn <goal>:` prose.
         let tmp = tempfile::tempdir().unwrap();
-        let text = "[WARNING] No tests were executed!";
-        let out = super::enrich_with_reports(
-            text,
-            tmp.path(),
-            std::time::SystemTime::now(),
-            &pkgs("com.example"),
-            "verify",
-        );
+        let raw = surefire_stdout("surefire", &[], &[], [0, 0, 0, 0]);
+        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
         assert!(
             out.text.contains("No tests were executed"),
             "zero-tests branch must fire for verify, got: {}",
@@ -8357,21 +8481,11 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         tmp
     }
 
-    const FAILED_RUN_SUMMARY: &str =
-        "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE\n";
-
     #[test]
     fn enrich_ignores_reports_of_classes_this_run_did_not_announce() {
         let tmp = project_with_passing_and_failing_reports();
-        let started = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let raw = "[INFO] Running com.example.PassingTest\n";
-        let out = super::enrich_with_reports(
-            FAILED_RUN_SUMMARY,
-            tmp.path(),
-            ReportScope::for_run(started, raw),
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &["com.example.PassingTest"], &[], [1, 1, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(
             !out.text.contains("FailingTest"),
             "a concurrent build's failures leaked in:\n{}",
@@ -8384,15 +8498,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // `usePhrasedClassNameInRunning`: the `Running` line carries a
         // display name, not a class name, so no report file matches it.
         let tmp = project_with_passing_and_failing_reports();
-        let started = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let raw = "[INFO] Running Checkout\n";
-        let out = super::enrich_with_reports(
-            FAILED_RUN_SUMMARY,
-            tmp.path(),
-            ReportScope::for_run(started, raw),
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &["Checkout"], &[], [1, 1, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(
             out.text.contains("shouldHandleNull"),
             "reports lost to class scoping:\n{}",
@@ -8407,15 +8514,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // for phrased names only; here it would hand a concurrent build's
         // failures to this run.
         let tmp = project_with_passing_and_failing_reports();
-        let started = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let raw = "[INFO] Running com.example.CrashedTest\n";
-        let out = super::enrich_with_reports(
-            FAILED_RUN_SUMMARY,
-            tmp.path(),
-            ReportScope::for_run(started, raw),
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &["com.example.CrashedTest"], &[], [1, 1, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(
             !out.text.contains("FailingTest"),
             "a concurrent build's failures leaked in:\n{}",
@@ -8439,21 +8539,18 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
         let started = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let raw = "[INFO] Running com.example.AllTests\n\
-                   [INFO] Running com.example.ATest\n\
-                   [INFO] Running com.example.BTest\n";
-        let scope = ReportScope::for_run(started, raw);
+        let raw = surefire_stdout(
+            "surefire",
+            &["com.example.AllTests", "com.example.ATest"],
+            &[("com.example.BTest.fails", "expected: <1> but was: <2>")],
+            [2, 1, 0, 0],
+        );
+        let scope = ReportScope::for_run(started, &raw);
         // Admitted by the class scope itself, not rescued by the
         // matched-nothing fallback in `enrich_with_reports`.
         let direct = surefire_reports::parse_dir(&reports_dir, Some(&scope), &[]).unwrap();
         assert_eq!((direct.files_read, direct.files_skipped_stale), (1, 0));
-        let out = super::enrich_with_reports(
-            "[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE\n",
-            tmp.path(),
-            scope,
-            &pkgs("com.example"),
-            "test",
-        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(
             out.text.contains("com.example.BTest.fails <<< FAILURE!"),
             "\n{}",
@@ -8481,12 +8578,16 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text = "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE\n\n\
-                    [ERROR] Failures:\n\
-                    [ERROR]   com.example.FailingTest.shouldReturnUser <<< FAILURE!\n\
-                    [ERROR]     AssertionFailedError: expected:<200> but was:<404>\n";
-        let out = super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "test");
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[(
+                "com.example.FailingTest.shouldReturnUser",
+                "expected:<200> but was:<404>",
+            )],
+            [2, 2, 0, 0],
+        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
 
         // XML block present — shouldHandleNull only exists in the XML fixture,
         // not in the hand-written text block above, so its presence proves
@@ -8514,11 +8615,13 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // Fallback guarantee: if XML reports are missing, the text-filter
         // block is the only source of failure info — must survive.
         let tmp = tempfile::tempdir().unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text = "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE\n\n\
-                    [ERROR] Failures:\n\
-                    [ERROR]   com.example.LostTest.boom <<< FAILURE!\n";
-        let out = super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "test");
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[("com.example.LostTest.boom", "boom")],
+            [1, 1, 0, 0],
+        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
 
         assert!(
             out.text
@@ -8544,9 +8647,22 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text = "[ERROR] Tests run: 4, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out = super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "test");
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[
+                (
+                    "com.example.FailingTest.shouldReturnUser",
+                    "expected:<200> but was:<404>",
+                ),
+                (
+                    "com.example.FailingTest.shouldHandleNull",
+                    "Unexpected exception: NullPointerException",
+                ),
+            ],
+            [4, 2, 0, 0],
+        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
 
         assert!(out.text.contains("[ERROR] Failures:"));
         assert!(
@@ -8574,11 +8690,30 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text =
-            "[ERROR] Tests run: 10, Failures: 3, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out =
-            super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "verify");
+        let raw = build_log(
+            &[
+                test_section(
+                    "surefire",
+                    &[],
+                    &[(
+                        "com.example.FailingTest.shouldReturnUser",
+                        "expected:<200> but was:<404>",
+                    )],
+                    [6, 2, 0, 0],
+                ),
+                test_section(
+                    "failsafe",
+                    &[],
+                    &[(
+                        "com.example.DbIntegrationIT.shouldConnect",
+                        "Failed to connect",
+                    )],
+                    [4, 1, 0, 0],
+                ),
+            ],
+            false,
+        );
+        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
         assert!(out.text.contains("[ERROR] Failures:"));
         assert!(out.text.contains("[ERROR] Integration failures:"));
         assert!(
@@ -8640,11 +8775,30 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // No reports at <cwd>/target/ — the cwd-only check would miss everything.
         assert!(!tmp.path().join("target").exists());
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text =
-            "[ERROR] Tests run: 14, Failures: 3, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out =
-            super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "verify");
+        let raw = build_log(
+            &[
+                test_section(
+                    "surefire",
+                    &["com.example.PassingTest"],
+                    &[(
+                        "com.example.FailingTest.shouldReturnUser",
+                        "expected:<200> but was:<404>",
+                    )],
+                    [10, 2, 0, 0],
+                ),
+                test_section(
+                    "failsafe",
+                    &[],
+                    &[(
+                        "com.example.DbIntegrationIT.shouldConnect",
+                        "Failed to connect",
+                    )],
+                    [4, 1, 0, 0],
+                ),
+            ],
+            false,
+        );
+        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
 
         // Failure details from module-a's surefire reports must surface.
         assert!(
@@ -8729,10 +8883,12 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
 
-        // Reports were just written — `since` must be older than the copy.
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out =
-            super::enrich_with_reports(&text, tmp.path(), since, &pkgs("com.example.app"), "test");
+        // Reports were just written — the run's start must be older than the copy.
+        let ctx = RunContext {
+            app_packages: pkgs("com.example.app"),
+            ..run_in(tmp.path())
+        };
+        let out = render_test_run(raw, "test", &ctx);
 
         // Failure details must surface from module1's report (not from cwd/target).
         assert!(
@@ -8771,14 +8927,16 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             )
             .unwrap();
         }
-        let text = "[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out = super::enrich_with_reports(
-            text,
-            tmp.path(),
-            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
-            &pkgs("com.example"),
-            "test",
+        let raw = surefire_stdout(
+            "surefire",
+            &["com.example.AppTest"],
+            &[(
+                "com.example.CheckoutTest.total",
+                "expected: <5> but was: <4>",
+            )],
+            [5, 1, 0, 0],
         );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         // Should fall through to the no-reports hint — none of the skipped
         // dirs counted as a module.
         assert!(
@@ -8791,14 +8949,19 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn enrich_failures_without_xml_appends_hint() {
         let tmp = tempfile::tempdir().unwrap();
-        let text = "[ERROR] Tests run: 5, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out = super::enrich_with_reports(
-            text,
-            tmp.path(),
-            std::time::SystemTime::now(),
-            &pkgs("com.example"),
-            "test",
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[
+                (
+                    "com.example.CheckoutTest.total",
+                    "expected: <5> but was: <4>",
+                ),
+                ("com.example.CheckoutTest.tax", "expected: <1> but was: <0>"),
+            ],
+            [5, 2, 0, 0],
         );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert!(out.text.contains("no XML reports"));
         assert!(out.text.contains("under target/surefire-reports/"));
     }
@@ -9315,15 +9478,16 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             ),
         )
         .unwrap();
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[ERROR] Tests run: 1, Failures: 0, Errors: 1, Skipped: 0\n[INFO] BUILD FAILURE",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "verify",
-        )
-        .text;
+        let raw = surefire_stdout(
+            "failsafe",
+            &[],
+            &[(
+                "com.example.auth.security.SecurityHeadersIntegrationTest.should_set_security_headers",
+                "Unable to determine Dialect without JDBC metadata",
+            )],
+            [1, 0, 1, 0],
+        );
+        let out = render_test_run(&raw, "verify", &run_in(tmp.path())).text;
         assert_eq!(
             out.matches("PSQLException: The server requested SCRAM-based authentication")
                 .count(),
@@ -9662,9 +9826,22 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             .unwrap();
         }
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text = "[ERROR] Tests run: 7, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out = super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "test");
+        let raw = surefire_stdout(
+            "surefire",
+            &["com.example.PassingTest"],
+            &[
+                (
+                    "com.example.FailingTest.shouldReturnUser",
+                    "expected:<200> but was:<404>",
+                ),
+                (
+                    "com.example.FailingTest.shouldHandleNull",
+                    "Unexpected exception: NullPointerException",
+                ),
+            ],
+            [7, 2, 0, 0],
+        );
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         insta::assert_snapshot!(out.text);
     }
 
@@ -9691,24 +9868,50 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text =
-            "[ERROR] Tests run: 12, Failures: 4, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE";
-        let out =
-            super::enrich_with_reports(text, tmp.path(), since, &pkgs("com.example"), "verify");
+        let raw = build_log(
+            &[
+                test_section(
+                    "surefire",
+                    &[],
+                    &[
+                        (
+                            "com.example.FailingTest.shouldReturnUser",
+                            "expected:<200> but was:<404>",
+                        ),
+                        (
+                            "com.example.FailingTest.shouldHandleNull",
+                            "Unexpected exception: NullPointerException",
+                        ),
+                    ],
+                    [8, 2, 0, 0],
+                ),
+                test_section(
+                    "failsafe",
+                    &[],
+                    &[
+                        (
+                            "com.example.PortConflictIT.shouldStartServer",
+                            "Address already in use",
+                        ),
+                        (
+                            "com.example.DbIntegrationIT.shouldConnect",
+                            "Failed to load ApplicationContext",
+                        ),
+                    ],
+                    [4, 2, 0, 0],
+                ),
+            ],
+            false,
+        );
+        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
         insta::assert_snapshot!(out.text);
     }
 
     #[test]
     fn snapshot_red_flag_no_tests() {
         let tmp = tempfile::tempdir().unwrap();
-        let out = super::enrich_with_reports(
-            "[WARNING] No tests were executed!",
-            tmp.path(),
-            std::time::SystemTime::now(),
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &[], &[], [0, 0, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         insta::assert_snapshot!(out.text);
     }
 
@@ -9722,13 +9925,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         let text =
             "[INFO] Tests run: 859, Failures: 0, Errors: 0, Skipped: 4\n[INFO] BUILD SUCCESS";
         let tmp = tempfile::tempdir().unwrap();
-        let out = super::enrich_with_reports(
-            text,
-            tmp.path(),
-            std::time::SystemTime::now(),
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &SUITES[..2], &[], [859, 0, 0, 4]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         assert_eq!(out.text, text, "happy path must not allocate or append");
     }
 
@@ -9742,11 +9940,19 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // shape) takes the early non-prefixed passthrough exit and the
         // failsafe XML below is never parsed, so the "enriched" savings figure
         // it measured was really just "short string vs. long string".
-        let raw_log: String = std::iter::repeat_n(
-            "[INFO] Running com.example.some.Heavy.Test — lots of noisy build output\n",
-            2000,
-        )
-        .collect::<String>();
+        let heavy: Vec<String> = (0..1000)
+            .map(|i| format!("com.example.some.Heavy{i}Test"))
+            .collect();
+        let heavy: Vec<&str> = heavy.iter().map(String::as_str).collect();
+        let raw_log = surefire_stdout(
+            "failsafe",
+            &heavy,
+            &[(
+                "com.example.DbIntegrationIT.shouldConnect",
+                "Failed to connect",
+            )],
+            [1001, 0, 1, 0],
+        );
 
         let tmp = tempfile::tempdir().unwrap();
         let fs = tmp.path().join("target/failsafe-reports");
@@ -9757,16 +9963,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         )
         .unwrap();
 
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let text_summary =
-            "[ERROR] Tests run: 2, Failures: 0, Errors: 1, Skipped: 0\n[INFO] BUILD FAILURE";
-        let enriched = super::enrich_with_reports(
-            text_summary,
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "verify",
-        );
+        let enriched = render_test_run(&raw_log, "verify", &run_in(tmp.path()));
 
         // Sanity: the failsafe XML was actually parsed into the output this
         // time — the old test's old-format input never reached this code.
@@ -10776,14 +10973,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn breakdown_uses_surefire_line_shape() {
         let tmp = tmp_with_reports(2);
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &SUITES[..2], &[], [24, 0, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         // tmp_with_reports(2) clones the real UsersTest fixture (5 tests,
         // FQCN com.example.auth.user.UsersTest) under Suite{i}Test names —
         // the brief's illustrative "12"/"com.example.Suite0Test" don't match
@@ -10877,14 +11068,8 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn digest_reference_uses_tee_hint_style() {
         let tmp = tmp_with_reports(8); // > MAX_INLINE_CLASSES -> reference line
-        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let out = super::enrich_with_reports(
-            "[INFO] Tests run: 96, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS",
-            tmp.path(),
-            since,
-            &pkgs("com.example"),
-            "test",
-        );
+        let raw = surefire_stdout("surefire", &SUITES, &[], [96, 0, 0, 0]);
+        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
         let text = super::finalize_enriched(out, "mvn_test");
         assert!(
             text.contains("[full per-class report:"),
