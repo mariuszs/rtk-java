@@ -55,6 +55,20 @@ The Java packages that are the project's own code, as opposed to framework
 code, used to tell application stack frames from framework ones.
 _Avoid_: groupId (only one of its sources)
 
+**Compacted trace**:
+A failure's stack trace after `stack_trace::process`: framework frames
+collapsed, wrapper messages dropped, the root cause kept. Every line is
+tagged with its part — the top header, a cause, a message line, a frame, or
+a marker for what was dropped — so the renderer reads the parts, never the
+rendered text.
+_Avoid_: processed trace, trace string
+
+**Label**:
+The `Type: message` line under a failing test's name, built from the
+report's `type` and `message` attributes. The compacted trace's top header
+usually repeats it and is then not rendered.
+_Avoid_: kind label (that is the function's name)
+
 **Digest**:
 The per-class report of a test run, one line per class, written beside the
 tee log instead of inline when it does not fit.
