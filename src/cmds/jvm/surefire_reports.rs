@@ -4,7 +4,7 @@
 //! reports from previous runs.
 
 use crate::cmds::dotnet::dotnet_trx::{push_content, xml_reader};
-use crate::cmds::jvm::stack_trace;
+use crate::cmds::jvm::{jvm_warnings, stack_trace};
 use quick_xml::events::{BytesStart, Event};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -590,11 +590,11 @@ fn is_banner_rule(line: &str) -> bool {
 /// output block. Returns the input unchanged (no reallocation churn beyond
 /// the single rebuild) when nothing matches.
 fn drop_jvm_runtime_noise(text: &str) -> String {
-    if !text.lines().any(stack_trace::is_jvm_runtime_noise) {
+    if !text.lines().any(jvm_warnings::is_jvm_runtime_noise) {
         return text.to_string();
     }
     text.lines()
-        .filter(|l| !stack_trace::is_jvm_runtime_noise(l))
+        .filter(|l| !jvm_warnings::is_jvm_runtime_noise(l))
         .collect::<Vec<_>>()
         .join("\n")
 }

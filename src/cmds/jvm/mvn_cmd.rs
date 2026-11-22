@@ -4,10 +4,10 @@
 //! Preamble -> Testing -> Summary -> Done.
 //! Strips thousands of noise lines to compact failure reports (99%+ savings).
 
-use crate::cmds::jvm::stack_trace;
 use crate::cmds::jvm::surefire_reports::{
     self, FailureKind, ReportScope, SurefireResult, TestFailure, TestSummary,
 };
+use crate::cmds::jvm::{jvm_warnings, stack_trace};
 use crate::core::arg_tokenizer::{
     Dialect, Token, TokenKind, ValueSpec, before_dashdash, tokenize_grammar,
 };
@@ -115,20 +115,6 @@ static ENFORCER_RULE_PASSED_RE: LazyLock<Regex> =
 static ENFORCER_RULE_FAILED_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Rule \d+: \S+ failed with message:").unwrap());
 
-/// JVM warning lines emitted by Java 24+ (restricted methods, native access,
-/// terminally-deprecated Unsafe). These have NO `[INFO]/[ERROR]/[WARNING]`
-/// prefix — Maven wrappers surface them as bare text. They are always noise
-/// for our purposes.
-const JVM_WARNING_PREFIXES: &[&str] = &[
-    "WARNING: A restricted method",
-    "WARNING: java.lang.System::",
-    "WARNING: sun.misc.Unsafe",
-    "WARNING: Use --enable-native-access",
-    "WARNING: Restricted methods will be blocked",
-    "WARNING: A terminally deprecated",
-    "WARNING: Please consider reporting",
-];
-
 /// Bare-text banner emitted by `mvn --version` / `mvn -V` before the build
 /// starts. No `[INFO]/[ERROR]` prefix. Matched by prefix on the already
 /// `trim_start`-ed line.
@@ -169,15 +155,9 @@ fn is_mvn_startup_noise(line: &str) -> bool {
         return true;
     }
 
-    // JVM restricted-method / native-access warnings (no Maven prefix)
-    for p in JVM_WARNING_PREFIXES {
-        if t.starts_with(p) {
-            return true;
-        }
-    }
-
-    // Dynamic-agent / Mockito self-attach / Maven 4 final-field warnings
-    if stack_trace::is_jvm_runtime_noise(t) {
+    // JVM launch warnings: restricted methods, native access, dynamic
+    // agents, Mockito self-attach, Maven 4 final-field mutation
+    if jvm_warnings::is_jvm_launch_warning(t) {
         return true;
     }
 
@@ -2491,11 +2471,7 @@ fn filter_mvn_utility(output: &str) -> String {
     let clean = strip_ansi(output);
     let kept: Vec<&str> = clean
         .lines()
-        .filter(|line| {
-            let t = line.trim_start();
-            !stack_trace::is_jvm_runtime_noise(t)
-                && !JVM_WARNING_PREFIXES.iter().any(|p| t.starts_with(p))
-        })
+        .filter(|line| !jvm_warnings::is_jvm_launch_warning(line))
         .collect();
     kept.join("\n")
 }
