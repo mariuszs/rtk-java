@@ -228,12 +228,19 @@ pub(crate) fn truncate_header(header: &str) -> String {
 }
 
 fn truncate_line(header: &str) -> String {
-    let char_count = header.chars().count();
-    if char_count <= MAX_HEADER_LENGTH {
-        return header.to_string();
+    match cut_line(header) {
+        (kept, true) => format!("{kept}..."),
+        (kept, false) => kept,
     }
-    let truncated: String = header.chars().take(MAX_HEADER_LENGTH).collect();
-    format!("{truncated}...")
+}
+
+/// The first `MAX_HEADER_LENGTH` characters of a line, and whether the rest
+/// was cut — the marker for it is the renderer's to add.
+fn cut_line(line: &str) -> (String, bool) {
+    if line.chars().count() <= MAX_HEADER_LENGTH {
+        return (line.to_string(), false);
+    }
+    (line.chars().take(MAX_HEADER_LENGTH).collect(), true)
 }
 
 /// Truncate the root cause's header to `MAX_ROOT_HEADER_LENGTH` characters by
@@ -414,7 +421,10 @@ pub(crate) enum Part {
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
     Header {
+        /// The first line as kept; when `cut`, the renderer marks the tail it
+        /// lost with `...`.
         line: String,
+        cut: bool,
         cause: bool,
         message: Vec<String>,
     },
@@ -437,11 +447,17 @@ impl Entry {
         match self {
             Entry::Header {
                 line,
+                cut,
                 cause,
                 message,
             } => {
                 let part = if *cause { Part::Cause } else { Part::Header };
-                out.push((part, Cow::Borrowed(line.as_str())));
+                let line = if *cut {
+                    Cow::Owned(format!("{line}..."))
+                } else {
+                    Cow::Borrowed(line.as_str())
+                };
+                out.push((part, line));
                 out.extend(message.iter().map(|l| {
                     let part = if is_message_elision(l) {
                         Part::MessageElision
@@ -532,6 +548,7 @@ fn root_header(header: &str, cause: bool) -> Entry {
     let mut lines = lines.into_iter();
     Entry::Header {
         line: lines.next().unwrap_or_default(),
+        cut: false,
         cause,
         message: lines.collect(),
     }
@@ -543,8 +560,10 @@ fn root_header(header: &str, cause: bool) -> Entry {
 /// Mongo failure — and the root cause further down is the part that is read.
 fn push_wrapper_header(out: &mut Vec<Entry>, header: &str, cause: bool) {
     let mut lines = header.lines();
+    let (line, cut) = cut_line(lines.next().unwrap_or_default());
     out.push(Entry::Header {
-        line: truncate_header(lines.next().unwrap_or_default()),
+        line,
+        cut,
         cause,
         message: Vec::new(),
     });
