@@ -27,7 +27,6 @@ missing type arguments for generic class java.util.ArrayList<E>
 [ERROR] BUILD FAILURE
 [ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-testCompile) on project epic-loop-core: Compilation failure
 [ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java: warnings found and -Werror specified
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)

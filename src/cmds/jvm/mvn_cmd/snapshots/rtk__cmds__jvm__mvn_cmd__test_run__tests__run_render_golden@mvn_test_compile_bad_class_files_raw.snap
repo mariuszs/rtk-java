@@ -37,7 +37,6 @@ location: class io.github.example.epicloop.core.Events
 [INFO] 100 errors
 [ERROR] BUILD FAILURE
 [ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-cli) on project epic-loop-core: Compilation failure: Compilation failure:
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)

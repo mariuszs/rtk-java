@@ -19,7 +19,6 @@ expression: out
 [ERROR] com.example.HeavyTest
 [INFO] BUILD FAILURE
 [ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project app: There was an error in the forked process: The forked VM terminated without properly saying goodbye. VM crash or System.exit called?
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)

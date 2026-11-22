@@ -39,7 +39,6 @@ org.apache.commons.exec.ExecuteException: Process exited with an error: 1 (Exit 
 org.apache.commons.exec.ExecuteException: Process exited with an error: 1 (Exit value: 1)
 [INFO] BUILD FAILURE
 [ERROR] Failed to execute goal org.codehaus.mojo:exec-maven-plugin:3.3.0:exec (bundle-install) on project api: Command execution failed.: Process exited with an error: 1 (Exit value: 1) -> [Help 1]
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)

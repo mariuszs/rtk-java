@@ -250,15 +250,22 @@ pub(super) fn render_test_run(raw: &str, ctx: &RunContext) -> Enriched {
 /// The report half of [`render_test_run`], for a caller that parsed the
 /// test stdout itself (a multi-goal run's test segments). `raw` is the whole
 /// run's stdout: its `Running` lines scope the reports.
+///
+/// Delegated output is left as its filter rendered it: the run produced no
+/// test result, so no report can belong to it.
 pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunContext) -> Enriched {
     let Some(lookup) = &ctx.reports else {
         return Enriched::plain(result.into_text());
     };
-    let scope = ReportScope::for_run(lookup.started_at, raw);
-    let (sf, fs) = read_reports(&lookup.root, &scope, &ctx.app_packages);
-    let (sf, fs) = (sf.as_ref(), fs.as_ref());
+    let reports = || {
+        let scope = ReportScope::for_run(lookup.started_at, raw);
+        read_reports(&lookup.root, &scope, &ctx.app_packages)
+    };
     match result {
+        TestFilterResult::Delegated(text) => Enriched::plain(text),
         TestFilterResult::Tests(outcome) => {
+            let (sf, fs) = reports();
+            let (sf, fs) = (sf.as_ref(), fs.as_ref());
             let text = outcome.render_text(true);
             let digest = render_classes_digest(sf, fs, &outcome.printed_markers());
             if outcome.passed() {
@@ -285,6 +292,8 @@ pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunCont
             }
         }
         TestFilterResult::NoTests => {
+            let (sf, fs) = reports();
+            let (sf, fs) = (sf.as_ref(), fs.as_ref());
             if sf.is_none() && fs.is_none() {
                 return Enriched::plain(
                     "[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)"
@@ -298,8 +307,9 @@ pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunCont
                 digest,
             }
         }
-        TestFilterResult::TestsThenMojoFailure(text) | TestFilterResult::Delegated(text) => {
-            enrich_rendered_text(&text, sf, fs)
+        TestFilterResult::TestsThenMojoFailure(text) => {
+            let (sf, fs) = reports();
+            enrich_rendered_text(&text, sf.as_ref(), fs.as_ref())
         }
     }
 }
@@ -2846,6 +2856,50 @@ mod tests {
             enriched.reference,
             enriched.digest.as_deref().unwrap_or("(none)")
         )
+    }
+
+    /// Output another filter rendered is not a test run, and enrichment read
+    /// it as one: a compile failure under `mvn test` got `no XML reports
+    /// under target/surefire-reports/` appended — 93 of the 109 real
+    /// renders that carried the warning (2026-09-22..11-20) were javac
+    /// errors, none was a failed test run missing its reports. With fresh
+    /// reports in the tree the same render grew a `(reports: …)` footer and
+    /// a digest instead. Neither belongs under a build that never tested.
+    #[test]
+    fn delegated_output_is_rendered_as_its_filter_left_it() {
+        let runs = [
+            (
+                "compile failure",
+                include_str!("../../../../tests/fixtures/mvn_test_compile_fail_slice_raw.txt"),
+            ),
+            (
+                "no POM",
+                include_str!("../../../../tests/fixtures/mvn_no_pom_raw.txt"),
+            ),
+            (
+                "unresolvable extension",
+                include_str!("../../../../tests/fixtures/mvn_extension_resolution_failure_raw.txt"),
+            ),
+            (
+                "crashed fork",
+                include_str!("../../../../tests/fixtures/mvn_test_forked_vm_crash.txt"),
+            ),
+        ];
+        for (case, raw) in runs {
+            let expected = parse_test_run(raw, &pkgs("com.example"));
+            assert!(
+                matches!(expected, TestFilterResult::Delegated(_)),
+                "{case}: fixture must take a delegated branch"
+            );
+            let expected = expected.into_text();
+            let empty = tempfile::tempdir().expect("tempdir");
+            let fresh = tmp_with_reports(2);
+            for root in [empty.path(), fresh.path()] {
+                let out = render_test_run(raw, &run_in(root));
+                assert_eq!(out.text, expected, "{case}: enrichment touched the render");
+                assert!(out.digest.is_none() && !out.reference, "{case}: digest");
+            }
+        }
     }
 
     /// [`render_pass_inline`] on a stdout pass summary: the aggregate block

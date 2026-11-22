@@ -25,7 +25,6 @@ location: class org.apache.commons.cli.CompileBreaker
 [ERROR] /home/runner/commons-cli/src/main/java/org/apache/commons/cli/CompileBreaker.java:[21,16] cannot find symbol
 [ERROR]   symbol:   variable bar
 [ERROR]   location: class org.apache.commons.cli.CompileBreaker
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)

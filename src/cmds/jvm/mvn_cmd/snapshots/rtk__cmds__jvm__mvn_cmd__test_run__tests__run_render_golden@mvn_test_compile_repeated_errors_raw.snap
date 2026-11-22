@@ -31,7 +31,6 @@ both method scopedToken(java.lang.String...) in com.example.jwt.JwtFilterTest an
 [INFO] 11 errors
 [INFO] BUILD FAILURE
 [ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:testCompile (default-testCompile) on project toolkit: Compilation failure: Compilation failure:
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)
