@@ -916,7 +916,7 @@ fn extract_build_block(raw: &str) -> String {
 /// Run each segment group through its existing sub-filter and collect the
 /// signal pieces. Pure: no filesystem access (enrichment happens in
 /// run_multi_goal, a later task).
-fn filter_segments(raw: &str) -> MultiParts {
+fn filter_segments(raw: &str, app_packages: &[String]) -> MultiParts {
     let segments = split_segments(raw);
     let mut parts = MultiParts::default();
     let failed = raw.contains("BUILD FAILURE");
@@ -972,7 +972,7 @@ fn filter_segments(raw: &str) -> MultiParts {
     }
     if !test_buf.trim().is_empty() {
         let goal = if has_failsafe { "verify" } else { "test" };
-        parts.tests = filter_mvn_tests_with_goal(&test_buf, goal, &[]);
+        parts.tests = filter_mvn_tests_with_goal(&test_buf, goal, app_packages);
     }
     if !checkstyle_buf.trim().is_empty() {
         parts.checkstyle = filter_mvn_checkstyle(&checkstyle_buf);
@@ -1122,7 +1122,7 @@ fn compose_multi(parts: &MultiParts, _goals_header: &str) -> String {
 /// verbatim passthrough. Where the command can be rewritten at all, `rtk mvn`
 /// can run it; this exists only for a pipe that already exists.
 pub fn filter_mvn_piped(raw: &str) -> String {
-    filter_mvn_multi(raw, "")
+    filter_mvn_multi(raw, &[])
 }
 
 /// A plugin marker that carries an `mvnd` lane tag (`[child-a] [INFO] --- …`).
@@ -1159,12 +1159,14 @@ fn multi_goal_needs_raw(raw: &str) -> bool {
 
 /// Pure multi-goal filter (no XML enrichment) — snapshot-tested directly.
 /// [`run_multi_goal`] wraps the same steps and adds enrichment on the test portion.
-fn filter_mvn_multi(raw: &str, goals_header: &str) -> String {
+/// `app_packages` reaches the test segments' frame filter the way it does on a
+/// single-goal run; empty keeps the legacy framework whitelist alone.
+fn filter_mvn_multi(raw: &str, app_packages: &[String]) -> String {
     if multi_goal_needs_raw(raw) {
         return raw.to_string();
     }
-    let parts = filter_segments(raw);
-    compose_multi(&parts, goals_header)
+    let parts = filter_segments(raw, app_packages);
+    compose_multi(&parts, "")
 }
 
 /// Remove `-q` / `--quiet` so RTK receives full output and does the
@@ -1231,7 +1233,7 @@ fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32
             if multi_goal_needs_raw(raw) {
                 return raw.to_string();
             }
-            let mut parts = filter_segments(raw);
+            let mut parts = filter_segments(raw, &app_pkgs);
             if enrich && !parts.tests.trim().is_empty() {
                 let scope = ReportScope::for_run(started_at, raw);
                 let enriched = enrich_with_reports(&parts.tests, &cwd, scope, &app_pkgs, test_goal);
@@ -2865,7 +2867,7 @@ fn filter_mvn_tests_with_goal(output: &str, goal: &str, app_packages: &[String])
         // Line-wise: the marker regex is `^`-anchored without `(?m)`.
         let has_markers = clean.lines().any(|l| PLUGIN_MARKER_RE.is_match(l.trim()));
         if state != TestParseState::Testing && has_markers {
-            return filter_mvn_multi(output, "");
+            return filter_mvn_multi(output, app_packages);
         }
         return filter_mvn_compile(output);
     }
@@ -7880,10 +7882,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
             .position(|l| BUILD_FOOTER_RE.is_match(l))
             .expect("fixture has a footer");
         let raw = full.lines().take(cut - 1).collect::<Vec<_>>().join("\n");
-        assert_eq!(
-            filter_mvn_multi(&raw, "clean test-compile checkstyle:check"),
-            raw
-        );
+        assert_eq!(filter_mvn_multi(&raw, &[]), raw);
     }
 
     /// The guard keyed off a plugin-marker shape whose `\s+` crossed newlines,
@@ -8015,6 +8014,23 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // noise while XML output was clean.
         let input = include_str!("../../../tests/fixtures/mvn_test_reactor_fail.txt");
         let output = super::filter_mvn_tests_with_goal(input, "test", &pkgs("com.edeal.frontline"));
+        assert!(
+            !output.contains("org.junit.Assert.assertEquals"),
+            "kept `org.junit.Assert` framework frame with app_packages known:\n{output}"
+        );
+    }
+
+    /// A multi-goal run filtered its test segments with no application
+    /// packages, so `rtk mvn clean verify` kept the JUnit framework frames
+    /// `rtk mvn test` drops for the same failure.
+    #[test]
+    fn multi_goal_filter_drops_non_app_frames_when_app_packages_known() {
+        let input = include_str!("../../../tests/fixtures/mvn_test_reactor_fail.txt");
+        let output = filter_mvn_multi(input, &pkgs("com.edeal.frontline"));
+        assert!(
+            output.contains("FAILURE!"),
+            "the failing test must still render:\n{output}"
+        );
         assert!(
             !output.contains("org.junit.Assert.assertEquals"),
             "kept `org.junit.Assert` framework frame with app_packages known:\n{output}"
@@ -9865,7 +9881,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     fn test_filter_mvn_multi_success() {
         let input =
             include_str!("../../../tests/fixtures/mvn_multi_clean_testcompile_checkstyle_pass.txt");
-        let output = filter_mvn_multi(input, "clean test-compile checkstyle:check");
+        let output = filter_mvn_multi(input, &[]);
         assert!(
             !output.contains("(multi-goal)"),
             "(multi-goal) marker leaked: {output}"
@@ -9901,7 +9917,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn test_filter_mvn_multi_compile_failure() {
         let input = include_str!("../../../tests/fixtures/mvn_multi_compile_failure.txt");
-        let output = filter_mvn_multi(input, "clean test-compile checkstyle:check");
+        let output = filter_mvn_multi(input, &[]);
         assert!(
             !output.contains("(multi-goal)"),
             "(multi-goal) marker leaked: {output}"
@@ -9936,7 +9952,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     fn test_filter_mvn_multi_keeps_post_footer_failure_cause() {
         let input =
             include_str!("../../../tests/fixtures/mvn_multi_plugin_abort_after_footer_raw.txt");
-        let output = filter_mvn_multi(input, "clean test-compile");
+        let output = filter_mvn_multi(input, &[]);
         assert!(
             output.contains("[INFO] BUILD FAILURE"),
             "lost failure signal: {output}"
@@ -10035,7 +10051,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn test_filter_mvn_multi_verify_failure_stdout() {
         let input = include_str!("../../../tests/fixtures/mvn_multi_clean_verify_fail.txt");
-        let output = filter_mvn_multi(input, "clean verify");
+        let output = filter_mvn_multi(input, &[]);
         assert!(
             !output.contains("(multi-goal)"),
             "(multi-goal) marker leaked: {output}"
@@ -10060,7 +10076,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
     #[test]
     fn multi_goal_has_no_rtk_markers() {
         let input = include_str!("../../../tests/fixtures/mvn_multi_clean_verify_fail.txt");
-        let out = filter_mvn_multi(input, "clean verify");
+        let out = filter_mvn_multi(input, &[]);
         assert!(
             !out.contains("(multi-goal)"),
             "(multi-goal) marker leaked:\n{out}"
@@ -10636,7 +10652,7 @@ WARNING: Mutating final fields will be blocked in a future release unless final 
         // own line and keeps Maven's [ERROR] prefix because that is where the
         // failure is.
         let input = include_str!("../../../tests/fixtures/mvn_multi_clean_verify_fail.txt");
-        let output = filter_mvn_multi(input, "clean verify");
+        let output = filter_mvn_multi(input, &[]);
         assert!(
             output.contains("[INFO] --- surefire:3.5.5:test (default-test) @ core ---\n[INFO] Tests run: 62, Failures: 0, Errors: 0, Skipped: 0\n"),
             "surefire total under its marker:\n{output}"
@@ -10789,7 +10805,7 @@ mod truncation_audit {
         } else if name.starts_with("mvn_compile_") {
             ("compile", filter_mvn_compile(raw))
         } else if name.starts_with("mvn_multi_") {
-            ("multi-goal", filter_mvn_multi(raw, "clean verify"))
+            ("multi-goal", filter_mvn_multi(raw, &[]))
         } else if name.starts_with("mvn_verify_") {
             ("verify", filter_mvn_tests_with_goal(raw, "verify", &[]))
         } else if name.starts_with("mvn_test_") || name.starts_with("mvn4_test_") {
