@@ -130,7 +130,7 @@ pub(crate) fn is_frame_like(line: &str) -> bool {
 
 /// The marker `truncate_lines` puts in place of a capped message's middle,
 /// or of the lines both sides of an `expected:` / `but was:` pair share.
-pub(crate) fn is_message_elision(line: &str) -> bool {
+fn is_message_elision(line: &str) -> bool {
     line.trim()
         .strip_prefix("... (")
         .and_then(|rest| rest.strip_suffix(" lines elided)"))

@@ -3,6 +3,7 @@
 //! [`render_test_run`] is the entry both test runners share.
 
 use super::*;
+use crate::cmds::jvm::stack_trace::{Part, Trace};
 
 const MAX_FAILURES_PER_SOURCE: usize = 10;
 
@@ -851,7 +852,7 @@ fn is_label_frame_line(line: &str) -> bool {
 /// message's first frame — the throw site — so a message whose frames say
 /// something the trace does not keeps them.
 fn label_frames_repeat_trace(label: &str, f: &TestFailure) -> bool {
-    let Some(trace) = f.stack_trace.as_ref().map(ToString::to_string) else {
+    let Some(trace) = &f.stack_trace else {
         return false;
     };
     let Some(first) = label
@@ -861,7 +862,10 @@ fn label_frames_repeat_trace(label: &str, f: &TestFailure) -> bool {
     else {
         return false;
     };
-    trace.lines().any(|l| l.trim() == first)
+    trace
+        .lines()
+        .iter()
+        .any(|(part, l)| *part == Part::Frame && l.trim() == first)
 }
 
 fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: Option<usize>) {
@@ -872,41 +876,35 @@ fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: O
     // dropped: a captured chain that says something the trace does not is the
     // reason the block is shown at all.
     let mut trace_causes: HashSet<&str> = HashSet::new();
-    let rendered = f.stack_trace.as_ref().map(ToString::to_string);
-    if let Some(trace) = &rendered {
-        let mut lines = trace.lines().peekable();
-        // Surefire repeats the message in the trace header, so the label line
-        // right above already said it: `AssertionError: Status expected:<400>`
-        // then `java.lang.AssertionError: Status expected:<400>`. Drop the
-        // header only when it adds nothing — same type, and a message the
-        // label already carries in full (a header that says MORE, because
-        // surefire truncated the message attribute, stays). A multi-line
-        // message makes the header a block of lines, judged as a whole.
-        let header_len = f
-            .stack_trace
-            .iter()
-            .flat_map(stack_trace::Trace::lines)
-            .take_while(|(part, _)| {
-                matches!(
-                    part,
-                    stack_trace::Part::Header
-                        | stack_trace::Part::Message
-                        | stack_trace::Part::MessageElision
-                )
-            })
-            .count()
-            .max(1);
-        let header: Vec<&str> = trace.lines().take(header_len).collect();
-        if header_duplicates_label(&header.join("\n"), f) {
-            lines.nth(header_len - 1);
+    let lines = f.stack_trace.as_ref().map(Trace::lines).unwrap_or_default();
+    // Surefire repeats the message in the trace header, so the label line
+    // right above already said it: `AssertionError: Status expected:<400>`
+    // then `java.lang.AssertionError: Status expected:<400>`. Drop the header
+    // only when it adds nothing — same type, and a message the label already
+    // carries in full (a header that says MORE, because surefire truncated
+    // the message attribute, stays). A multi-line message makes the header a
+    // block of lines, judged as a whole.
+    let header_len = lines
+        .iter()
+        .take_while(|(part, _)| matches!(part, Part::Header | Part::Message | Part::MessageElision))
+        .count();
+    let header: Vec<&str> = lines[..header_len]
+        .iter()
+        .filter(|(part, _)| *part != Part::MessageElision)
+        .map(|(_, l)| l.as_ref())
+        .collect();
+    let skip = if header_len > 0 && header_duplicates_label(&header, f) {
+        header_len
+    } else {
+        0
+    };
+    for (part, line) in &lines[skip..] {
+        let t = line.trim();
+        // A nested cause sits in a `Suppressed:` block, among the frames.
+        if *part == Part::Cause || *part == Part::Frame && t.starts_with("Caused by:") {
+            trace_causes.insert(t);
         }
-        for line in lines {
-            let t = line.trim();
-            if t.starts_with("Caused by:") {
-                trace_causes.insert(t);
-            }
-            writeln!(out, "[ERROR]       {line}").ok();
-        }
+        writeln!(out, "[ERROR]       {line}").ok();
     }
     if let Some(output) = f.test_output.as_deref().filter(|s| !s.is_empty()) {
         let kept: Vec<&str> = output
@@ -1014,7 +1012,8 @@ fn trim_blank_edges<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
 /// are capped separately, so past 16 lines each elides a different middle
 /// (the header carries the type's own line on top) and the two blocks never
 /// match as a whole — every line the header shows must be in the label.
-fn header_duplicates_label(header: &str, f: &TestFailure) -> bool {
+fn header_duplicates_label(header: &[&str], f: &TestFailure) -> bool {
+    let header = header.join("\n");
     let header = header.trim();
     let (header_type, header_msg) = match header.split_once(':') {
         Some((ty, msg)) => (ty.trim(), msg.trim()),
@@ -1034,7 +1033,7 @@ fn header_duplicates_label(header: &str, f: &TestFailure) -> bool {
     header_msg
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !stack_trace::is_message_elision(l))
+        .filter(|l| !l.is_empty())
         .all(|l| label_msg.contains(l))
 }
 
@@ -1111,9 +1110,15 @@ fn failure_body_signature(f: &TestFailure) -> Option<String> {
     let mut chain_lines = 0usize;
     let mut chain_carries_message = false;
     if let Some(trace) = &f.stack_trace {
-        for line in trace.to_string().lines() {
+        for (part, line) in trace.lines() {
             let t = line.trim();
-            if t.is_empty() || t.starts_with("at ") || t.starts_with("... ") {
+            let in_chain = match part {
+                Part::Header | Part::Cause | Part::Message | Part::Frame => {
+                    !(t.starts_with("at ") || t.starts_with("... "))
+                }
+                Part::MessageElision | Part::Omitted => false,
+            };
+            if t.is_empty() || !in_chain {
                 continue;
             }
             chain_lines += 1;
@@ -1239,11 +1244,13 @@ const STALE_ECJ_HINT: &str = "[hint: 'Unresolved compilation problem' at test ru
 fn has_stale_ecj_failures(r: Option<&SurefireResult>) -> bool {
     r.is_some_and(|x| {
         x.failures.iter().any(|f| {
-            let trace = f.stack_trace.as_ref().map(ToString::to_string);
-            [&f.message, &trace, &f.test_output]
+            [&f.message, &f.test_output]
                 .into_iter()
                 .flatten()
                 .any(|s| s.contains(STALE_ECJ_MARKER))
+                || f.stack_trace
+                    .as_ref()
+                    .is_some_and(|t| t.lines().iter().any(|(_, l)| l.contains(STALE_ECJ_MARKER)))
         })
     })
 }
