@@ -1,0 +1,41 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/project/src/main/java/com/example/api/v2/boost/BoostSkillController.java:[27,36] variable boostService not initialized in the default constructor
+[ERROR] /home/user/project/src/main/java/com/example/api/v2/candidate/CandidateService.java:[67,17] cannot find symbol
+symbol:   variable log
+location: class com.example.api.v2.candidate.CandidateService
+[ERROR] /home/user/project/src/main/java/com/example/api/general/endpoint/GeneralExceptionHandler.java:[57,17] cannot find symbol
+symbol:   variable log
+location: class com.example.api.general.endpoint.GeneralExceptionHandler
+[ERROR] /home/user/project/src/main/java/com/example/api/v2/RemoteBoostApiConfig.java:[73,24] constructor BoostErrorDecoder in class com.example.api.v2.boost.BoostErrorDecoder cannot be applied to given types;
+required: no arguments
+found:    com.fasterxml.jackson.databind.ObjectMapper
+reason: actual and formal argument lists differ in length
+[INFO] 4 errors
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:compile (default-compile) on project api: Compilation failure: Compilation failure:
+
+== reports looked for, none found ==
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/project/src/main/java/com/example/api/v2/boost/BoostSkillController.java:[27,36] variable boostService not initialized in the default constructor
+[ERROR] /home/user/project/src/main/java/com/example/api/v2/candidate/CandidateService.java:[67,17] cannot find symbol
+symbol:   variable log
+location: class com.example.api.v2.candidate.CandidateService
+[ERROR] /home/user/project/src/main/java/com/example/api/general/endpoint/GeneralExceptionHandler.java:[57,17] cannot find symbol
+symbol:   variable log
+location: class com.example.api.general.endpoint.GeneralExceptionHandler
+[ERROR] /home/user/project/src/main/java/com/example/api/v2/RemoteBoostApiConfig.java:[73,24] constructor BoostErrorDecoder in class com.example.api.v2.boost.BoostErrorDecoder cannot be applied to given types;
+required: no arguments
+found:    com.fasterxml.jackson.databind.ObjectMapper
+reason: actual and formal argument lists differ in length
+[INFO] 4 errors
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:compile (default-compile) on project api: Compilation failure: Compilation failure:
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

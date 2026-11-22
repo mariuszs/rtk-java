@@ -1,5 +1,0 @@
----
-source: src/cmds/jvm/mvn_cmd.rs
-expression: out.text
----
-[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)

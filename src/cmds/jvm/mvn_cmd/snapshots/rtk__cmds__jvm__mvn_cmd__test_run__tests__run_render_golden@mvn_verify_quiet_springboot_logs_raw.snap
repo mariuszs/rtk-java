@@ -1,0 +1,45 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[INFO] Nothing to generate - all classes are up to date
+[INFO] Nothing to generate - all stubs are up to date
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+[INFO] Using isolated classloader, without GMavenPlus classpath.
+[INFO] Using Groovy 4.0.29 to perform compileTests.
+[INFO] invokedynamic enabled.
+[INFO] Parallel parsing enabled.
+[INFO] Compiled 58 files.
+[ERROR] Command execution failed.
+org.apache.commons.exec.ExecuteException: Process exited with an error: 1 (Exit value: 1)
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.codehaus.mojo:exec-maven-plugin:3.3.0:exec (bundle-install) on project api: Command execution failed.: Process exited with an error: 1 (Exit value: 1) -> [Help 1]
+
+== reports looked for, none found ==
+[INFO] Nothing to generate - all classes are up to date
+[INFO] Nothing to generate - all stubs are up to date
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+2026-07-29 10:19:14.465 ERROR [                ,                ] --- [main] c.d.a.g.endpoint.ExceptionController     : [ERROR:fefccd25-192c-42e5-96e4-df62bd655e6e] Unexpected exception for uri Unknown
+[INFO] Using isolated classloader, without GMavenPlus classpath.
+[INFO] Using Groovy 4.0.29 to perform compileTests.
+[INFO] invokedynamic enabled.
+[INFO] Parallel parsing enabled.
+[INFO] Compiled 58 files.
+[ERROR] Command execution failed.
+org.apache.commons.exec.ExecuteException: Process exited with an error: 1 (Exit value: 1)
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.codehaus.mojo:exec-maven-plugin:3.3.0:exec (bundle-install) on project api: Command execution failed.: Process exited with an error: 1 (Exit value: 1) -> [Help 1]
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

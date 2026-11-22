@@ -1,0 +1,24 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] Tests run: 978, Failures: 1, Errors: 0, Skipped: 61
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   org.apache.commons.cli.RtkInducedFailTest.rtkInducedFailure <<< FAILURE!
+[ERROR]     AssertionFailedError: expected: <expected> but was: <actual>
+[ERROR]     at org.apache.commons.cli.RtkInducedFailTest.rtkInducedFailure(RtkInducedFailTest.java:25)
+
+== reports looked for, none found ==
+[ERROR] Tests run: 978, Failures: 1, Errors: 0, Skipped: 61
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   org.apache.commons.cli.RtkInducedFailTest.rtkInducedFailure <<< FAILURE!
+[ERROR]     AssertionFailedError: expected: <expected> but was: <actual>
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

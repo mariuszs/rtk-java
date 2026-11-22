@@ -1,0 +1,25 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/git/auth/.claude/worktrees/contract-fix-branch/src/test/java/com/example/auth/user/invitation/InvitationActivationServiceTest.java:[25,17] cannot find symbol
+symbol:   class InvitationActivationService
+location: class com.example.auth.user.invitation.InvitationActivationServiceTest
+[INFO] 1 error
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.15.0:testCompile (default-testCompile) on project auth: Compilation failure
+
+== reports looked for, none found ==
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/git/auth/.claude/worktrees/contract-fix-branch/src/test/java/com/example/auth/user/invitation/InvitationActivationServiceTest.java:[25,17] cannot find symbol
+symbol:   class InvitationActivationService
+location: class com.example.auth.user.invitation.InvitationActivationServiceTest
+[INFO] 1 error
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.15.0:testCompile (default-testCompile) on project auth: Compilation failure
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

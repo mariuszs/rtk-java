@@ -1,0 +1,15 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+
+== reports looked for, none found ==
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

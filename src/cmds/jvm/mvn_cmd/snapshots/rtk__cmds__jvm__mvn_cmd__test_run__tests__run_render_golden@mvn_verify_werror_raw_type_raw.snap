@@ -1,0 +1,33 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[WARNING] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java:[24,31] found raw type: java.util.List
+missing type arguments for generic class java.util.List<E>
+[WARNING] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java:[24,56] found raw type: java.util.ArrayList
+missing type arguments for generic class java.util.ArrayList<E>
+[INFO] 2 warnings
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java: warnings found and -Werror specified
+[INFO] 1 error
+[ERROR] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-testCompile) on project epic-loop-core: Compilation failure
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java: warnings found and -Werror specified
+
+== reports looked for, none found ==
+[WARNING] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java:[24,31] found raw type: java.util.List
+missing type arguments for generic class java.util.List<E>
+[WARNING] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java:[24,56] found raw type: java.util.ArrayList
+missing type arguments for generic class java.util.ArrayList<E>
+[INFO] 2 warnings
+[ERROR] COMPILATION ERROR :
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java: warnings found and -Werror specified
+[INFO] 1 error
+[ERROR] BUILD FAILURE
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-testCompile) on project epic-loop-core: Compilation failure
+[ERROR] /home/user/project/core/src/test/java/io/github/example/epicloop/core/RunStateTest.java: warnings found and -Werror specified
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)

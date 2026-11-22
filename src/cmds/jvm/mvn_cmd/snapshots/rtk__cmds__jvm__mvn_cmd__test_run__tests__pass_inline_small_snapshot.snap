@@ -1,0 +1,7 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 5 -- in com.example.auth.user.UsersTest
+[INFO] BUILD SUCCESS

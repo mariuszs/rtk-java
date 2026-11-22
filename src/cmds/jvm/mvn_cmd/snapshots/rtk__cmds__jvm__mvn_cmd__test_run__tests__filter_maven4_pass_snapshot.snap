@@ -1,0 +1,6 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: output
+---
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS

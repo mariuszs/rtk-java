@@ -1,0 +1,31 @@
+---
+source: src/cmds/jvm/mvn_cmd/test_run.rs
+expression: out
+---
+== stdout alone ==
+[ERROR] Tests run: 20, Failures: 2, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   com.edeal.frontline.UserServiceTest.testUpdateUserProfile <<< FAILURE!
+[ERROR]     AssertionError: Expected user name to be "John Updated" but was "John"
+[ERROR]     at org.junit.Assert.assertEquals(Assert.java:117)
+[ERROR]     at com.edeal.frontline.UserServiceTest.testUpdateUserProfile(UserServiceTest.java:89)
+[ERROR]   com.edeal.frontline.api.RestControllerTest.testAuthRequired <<< FAILURE!
+[ERROR]     AssertionError: Expected status code 401 but was 200
+[ERROR]     at org.junit.Assert.assertEquals(Assert.java:117)
+[ERROR]     at com.edeal.frontline.api.RestControllerTest.testAuthRequired(RestControllerTest.java:67)
+
+== reports looked for, none found ==
+[ERROR] Tests run: 20, Failures: 2, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+
+[ERROR] Failures:
+[ERROR]   com.edeal.frontline.UserServiceTest.testUpdateUserProfile <<< FAILURE!
+[ERROR]     AssertionError: Expected user name to be "John Updated" but was "John"
+[ERROR]   com.edeal.frontline.api.RestControllerTest.testAuthRequired <<< FAILURE!
+[ERROR]     AssertionError: Expected status code 401 but was 200
+[WARNING] no XML reports under target/surefire-reports/
+-- reference line: false
+-- digest:
+(none)
