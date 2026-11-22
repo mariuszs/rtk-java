@@ -148,6 +148,10 @@ const MAX_MESSAGE_LINES: usize = 16;
 /// `MAX_MESSAGE_LINES`. A 200-char cut over the whole text kept the first
 /// line of an ArchUnit violation list and nothing of the list.
 fn truncate_lines(text: &str, first: fn(&str) -> String) -> String {
+    cap_lines(text, first).join("\n")
+}
+
+fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let capped = |(i, line): (usize, &&str)| {
         if i == 0 {
@@ -157,22 +161,17 @@ fn truncate_lines(text: &str, first: fn(&str) -> String) -> String {
         }
     };
     if lines.len() <= MAX_MESSAGE_LINES {
-        return lines
-            .iter()
-            .enumerate()
-            .map(capped)
-            .collect::<Vec<_>>()
-            .join("\n");
+        return lines.iter().enumerate().map(capped).collect::<Vec<_>>();
     }
     if let Some(out) = elide_shared_sides(&lines, first) {
-        return out.join("\n");
+        return out;
     }
     let half = MAX_MESSAGE_LINES / 2;
     let tail_start = lines.len() - half;
     let mut out: Vec<String> = lines[..half].iter().enumerate().map(capped).collect();
     out.push(format!("... ({} lines elided)", tail_start - half));
     out.extend(lines[tail_start..].iter().map(|l| truncate_line(l)));
-    out.join("\n")
+    out
 }
 
 /// Cap an `expected:` / `but was:` message by what its two sides share.
@@ -371,15 +370,13 @@ fn is_structural_line(line: &str) -> bool {
 /// When `max_app_frames` is `Some(n)`, at most `n` non-structural application
 /// frames are kept (root-cause mode). Structural lines bypass the cap.
 fn add_frames(
-    output: &mut Vec<String>,
+    output: &mut Vec<Entry>,
     frames: &[String],
     app_packages: &[String],
     max_app_frames: Option<usize>,
 ) {
     if app_packages.is_empty() {
-        for frame in frames {
-            output.push(frame.clone());
-        }
+        output.extend(frames.iter().cloned().map(Entry::Frame));
         return;
     }
 
@@ -389,13 +386,13 @@ fn add_frames(
         let structural = is_structural_line(frame);
         if structural || is_application_frame(frame, app_packages) {
             if framework_count > 0 {
-                output.push(format!("\t... {framework_count} framework frames omitted"));
+                output.push(Entry::FramesOmitted(framework_count));
                 framework_count = 0;
             }
             if structural {
-                output.push(truncate_header(frame));
+                output.push(Entry::Frame(truncate_header(frame)));
             } else if max_app_frames.is_none_or(|cap| app_count < cap) {
-                output.push(frame.clone());
+                output.push(Entry::Frame(frame.clone()));
                 app_count += 1;
             }
         } else {
@@ -403,7 +400,117 @@ fn add_frames(
         }
     }
     if framework_count > 0 {
-        output.push(format!("\t... {framework_count} framework frames omitted"));
+        output.push(Entry::FramesOmitted(framework_count));
+    }
+}
+
+/// A stack trace as [`process`] compacted it. Every kept line is tagged with
+/// the part of the trace it is, so a caller reads the parts instead of
+/// re-parsing the rendered text by its prefixes. `Display` renders it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Trace {
+    entries: Vec<Entry>,
+}
+
+/// What a line of a compacted [`Trace`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// The first line of the top exception.
+    Header,
+    /// The `Caused by:` line that opens a later exception of the chain.
+    Cause,
+    /// A message line under a header. Only the top and the root exception
+    /// keep theirs; a wrapper's is [`Part::Omitted`].
+    Message,
+    /// The marker a capped message has in place of the lines it lost
+    /// (`... (N lines elided)`).
+    MessageElision,
+    /// A line of a frame section as the trace had it: an `at` frame, a
+    /// `... N more` counter, a `Suppressed:` block and the causes nested in it.
+    Frame,
+    /// The marker for what compaction dropped: a run of framework frames, a
+    /// wrapper's message, the chain between the top and the root cause.
+    Omitted,
+}
+
+/// One unit of the hard cap: a header stays whole with its message.
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    Header {
+        line: String,
+        cause: bool,
+        message: Vec<String>,
+    },
+    Frame(String),
+    FramesOmitted(usize),
+    MessageOmitted(usize),
+    ChainOmitted,
+}
+
+impl Entry {
+    fn line_count(&self) -> usize {
+        match self {
+            Entry::Header { message, .. } => 1 + message.len(),
+            _ => 1,
+        }
+    }
+
+    fn push_lines<'a>(&'a self, out: &mut Vec<(Part, std::borrow::Cow<'a, str>)>) {
+        use std::borrow::Cow;
+        match self {
+            Entry::Header {
+                line,
+                cause,
+                message,
+            } => {
+                let part = if *cause { Part::Cause } else { Part::Header };
+                out.push((part, Cow::Borrowed(line.as_str())));
+                out.extend(message.iter().map(|l| {
+                    let part = if is_message_elision(l) {
+                        Part::MessageElision
+                    } else {
+                        Part::Message
+                    };
+                    (part, Cow::Borrowed(l.as_str()))
+                }));
+            }
+            Entry::Frame(line) => out.push((Part::Frame, Cow::Borrowed(line.as_str()))),
+            Entry::FramesOmitted(n) => out.push((
+                Part::Omitted,
+                Cow::Owned(format!("\t... {n} framework frames omitted")),
+            )),
+            Entry::MessageOmitted(n) => out.push((
+                Part::Omitted,
+                Cow::Owned(format!("\t... {n} message lines omitted")),
+            )),
+            Entry::ChainOmitted => out.push((
+                Part::Omitted,
+                Cow::Borrowed("\t... (intermediate frames truncated)"),
+            )),
+        }
+    }
+}
+
+impl Trace {
+    /// The rendered lines in order, each with the part of the trace it is.
+    pub(crate) fn lines(&self) -> Vec<(Part, std::borrow::Cow<'_, str>)> {
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            entry.push_lines(&mut out);
+        }
+        out
+    }
+}
+
+impl std::fmt::Display for Trace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, (_, line)) in self.lines().iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n")?;
+            }
+            f.write_str(line)?;
+        }
+        Ok(())
     }
 }
 
@@ -416,80 +523,82 @@ fn add_frames(
 ///     `apply_hard_cap` is called to truncate while preserving the root cause.
 ///
 /// Returns `None` iff `raw` is empty or whitespace-only.
-pub(crate) fn process(raw: &str, app_packages: &[String], max_lines: usize) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+pub(crate) fn process(raw: &str, app_packages: &[String], max_lines: usize) -> Option<Trace> {
+    let segments = parse_segments(raw.trim());
+    let (root, wrappers) = segments.split_last()?;
 
-    let segments = parse_segments(trimmed);
-    if segments.is_empty() {
-        return Some(trimmed.to_string());
+    let mut out: Vec<Entry> = Vec::new();
+    for (i, seg) in wrappers.iter().enumerate() {
+        push_wrapper_header(&mut out, &seg.header, i > 0);
+        add_frames(&mut out, &seg.frames, app_packages, None);
     }
-
-    let mut out: Vec<String> = Vec::new();
-
-    if segments.len() == 1 {
-        // No `Caused by:` chain — the top header is the root cause.
-        out.push(truncate_root_header(&segments[0].header));
-        add_frames(&mut out, &segments[0].frames, app_packages, None);
-    } else {
-        push_wrapper_header(&mut out, &segments[0].header);
-        add_frames(&mut out, &segments[0].frames, app_packages, None);
-        for seg in &segments[1..segments.len() - 1] {
-            push_wrapper_header(&mut out, &seg.header);
-            add_frames(&mut out, &seg.frames, app_packages, None);
-        }
-        let root = segments
-            .last()
-            .expect("segments.len() > 1 guaranteed by branch");
-        out.push(truncate_root_header(&root.header));
-        add_frames(
-            &mut out,
-            &root.frames,
-            app_packages,
-            Some(DEFAULT_ROOT_CAUSE_APP_FRAMES),
-        );
-    }
+    // No `Caused by:` chain — the top header is the root cause.
+    let root_idx = out.len();
+    out.push(root_header(&root.header, !wrappers.is_empty()));
+    let root_cap = (!wrappers.is_empty()).then_some(DEFAULT_ROOT_CAUSE_APP_FRAMES);
+    add_frames(&mut out, &root.frames, app_packages, root_cap);
 
     if max_lines > 0 && rendered_lines(&out) > max_lines {
-        out = apply_hard_cap(out, &segments, max_lines);
+        out = apply_hard_cap(out, segments.len(), root_idx, max_lines);
     }
 
-    Some(out.join("\n"))
+    Some(Trace { entries: out })
+}
+
+/// The root cause's header, with its message capped line by line.
+fn root_header(header: &str, cause: bool) -> Entry {
+    let lines = if header.contains('\n') {
+        cap_lines(header, truncate_root_line)
+    } else {
+        vec![truncate_root_line(header)]
+    };
+    let mut lines = lines.into_iter();
+    Entry::Header {
+        line: lines.next().unwrap_or_default(),
+        cause,
+        message: lines.collect(),
+    }
 }
 
 /// A wrapper's header keeps its first line only. The lines below it are a
 /// library's state dump more often than a diagnosis — flapdoodle prints ~20
 /// `StateID{…}` lines, environment included, on every wrapper of an embedded
 /// Mongo failure — and the root cause further down is the part that is read.
-fn push_wrapper_header(out: &mut Vec<String>, header: &str) {
-    out.extend(wrapper_header(header));
+fn push_wrapper_header(out: &mut Vec<Entry>, header: &str, cause: bool) {
+    let mut lines = header.lines();
+    out.push(Entry::Header {
+        line: truncate_header(lines.next().unwrap_or_default()),
+        cause,
+        message: Vec::new(),
+    });
+    let rest = lines.filter(|l| !l.trim().is_empty()).count();
+    if rest > 0 {
+        out.push(Entry::MessageOmitted(rest));
+    }
 }
 
 pub(crate) fn wrapper_header(header: &str) -> Vec<String> {
-    let mut lines = header.lines();
-    let mut out = vec![truncate_header(lines.next().unwrap_or_default())];
-    let rest = lines.filter(|l| !l.trim().is_empty()).count();
-    if rest > 0 {
-        out.push(format!("\t... {rest} message lines omitted"));
-    }
-    out
+    let mut out = Vec::new();
+    push_wrapper_header(&mut out, header, false);
+    Trace { entries: out }
+        .lines()
+        .into_iter()
+        .map(|(_, l)| l.into_owned())
+        .collect()
 }
 
-/// Lines `out` renders to. A multi-line root message is one entry, so the
-/// entry count undercounts by up to `MAX_MESSAGE_LINES`.
-fn rendered_lines(out: &[String]) -> usize {
-    out.iter().map(|entry| entry.lines().count().max(1)).sum()
+/// Lines `out` renders to.
+fn rendered_lines(out: &[Entry]) -> usize {
+    out.iter().map(Entry::line_count).sum()
 }
 
 /// Keep whole entries while they fit in `max_lines` rendered lines.
-fn truncate_to_lines(mut out: Vec<String>, max_lines: usize) -> Vec<String> {
+fn truncate_to_lines(mut out: Vec<Entry>, max_lines: usize) -> Vec<Entry> {
     let mut used = 0;
     let keep = out
         .iter()
         .take_while(|entry| {
-            used += entry.lines().count().max(1);
+            used += entry.line_count();
             used <= max_lines
         })
         .count();
@@ -497,8 +606,8 @@ fn truncate_to_lines(mut out: Vec<String>, max_lines: usize) -> Vec<String> {
     out
 }
 
-/// Apply a hard cap while preserving the root cause. `max_lines` counts
-/// rendered lines, not `out` entries.
+/// Apply a hard cap while preserving the root cause, `out[root_idx]`.
+/// `max_lines` counts rendered lines, not `out` entries.
 ///
 /// - For a single segment: straight truncate to `max_lines`.
 /// - For multiple segments:
@@ -506,43 +615,39 @@ fn truncate_to_lines(mut out: Vec<String>, max_lines: usize) -> Vec<String> {
 ///     frame, build a synthetic output: `[top_header, "... (intermediate
 ///     frames truncated)", root_header, root frames until cap]`.
 ///   - Otherwise: straight truncate.
-fn apply_hard_cap(out: Vec<String>, segments: &[Segment], max_lines: usize) -> Vec<String> {
-    if segments.len() <= 1 {
-        return truncate_to_lines(out, max_lines);
-    }
-
-    let root = segments
-        .last()
-        .expect("segments.len() > 1 guaranteed by guard");
-    let truncated_root_header = truncate_root_header(&root.header);
-    let root_idx = out.iter().rposition(|line| line == &truncated_root_header);
-
-    let Some(idx) = root_idx else {
-        return truncate_to_lines(out, max_lines);
-    };
-
-    if rendered_lines(&out[..=idx]) < max_lines {
+fn apply_hard_cap(
+    out: Vec<Entry>,
+    segments: usize,
+    root_idx: usize,
+    max_lines: usize,
+) -> Vec<Entry> {
+    if segments <= 1 || rendered_lines(&out[..=root_idx]) < max_lines {
         return truncate_to_lines(out, max_lines);
     }
 
     // Root cause beyond the cap — build synthetic layout.
-    let mut result: Vec<String> = Vec::with_capacity(max_lines);
+    let mut result: Vec<Entry> = Vec::with_capacity(max_lines);
     if let Some(top) = out.first() {
         result.push(top.clone());
     }
     if max_lines >= 3 {
-        result.push("\t... (intermediate frames truncated)".to_string());
+        result.push(Entry::ChainOmitted);
     }
-    result.push(truncated_root_header.clone());
+    result.push(out[root_idx].clone());
 
     let remaining = max_lines.saturating_sub(rendered_lines(&result));
-    result.extend(out[(idx + 1)..].iter().take(remaining).cloned());
+    result.extend(out[(root_idx + 1)..].iter().take(remaining).cloned());
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The compacted trace as the text it renders to.
+    fn process(raw: &str, app_packages: &[String], max_lines: usize) -> Option<String> {
+        super::process(raw, app_packages, max_lines).map(|t| t.to_string())
+    }
 
     fn pkgs(s: &str) -> Vec<String> {
         vec![s.to_string()]
@@ -879,7 +984,7 @@ mod tests {
             app_packages,
             Some(DEFAULT_ROOT_CAUSE_APP_FRAMES),
         );
-        out
+        rendered(out)
     }
 
     #[test]
@@ -991,7 +1096,15 @@ mod tests {
         let frames: Vec<String> = frames.iter().map(|s| s.to_string()).collect();
         let mut out = Vec::new();
         add_frames(&mut out, &frames, app_packages, None);
-        out
+        rendered(out)
+    }
+
+    fn rendered(entries: Vec<Entry>) -> Vec<String> {
+        Trace { entries }
+            .lines()
+            .into_iter()
+            .map(|(_, l)| l.into_owned())
+            .collect()
     }
 
     #[test]

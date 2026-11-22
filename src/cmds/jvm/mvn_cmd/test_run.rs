@@ -851,7 +851,7 @@ fn is_label_frame_line(line: &str) -> bool {
 /// message's first frame — the throw site — so a message whose frames say
 /// something the trace does not keeps them.
 fn label_frames_repeat_trace(label: &str, f: &TestFailure) -> bool {
-    let Some(trace) = f.stack_trace.as_deref() else {
+    let Some(trace) = f.stack_trace.as_ref().map(ToString::to_string) else {
         return false;
     };
     let Some(first) = label
@@ -872,7 +872,8 @@ fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: O
     // dropped: a captured chain that says something the trace does not is the
     // reason the block is shown at all.
     let mut trace_causes: HashSet<&str> = HashSet::new();
-    if let Some(trace) = &f.stack_trace {
+    let rendered = f.stack_trace.as_ref().map(ToString::to_string);
+    if let Some(trace) = &rendered {
         let mut lines = trace.lines().peekable();
         // Surefire repeats the message in the trace header, so the label line
         // right above already said it: `AssertionError: Status expected:<400>`
@@ -1101,7 +1102,7 @@ fn failure_body_signature(f: &TestFailure) -> Option<String> {
     let mut chain_lines = 0usize;
     let mut chain_carries_message = false;
     if let Some(trace) = &f.stack_trace {
-        for line in trace.lines() {
+        for line in trace.to_string().lines() {
             let t = line.trim();
             if t.is_empty() || t.starts_with("at ") || t.starts_with("... ") {
                 continue;
@@ -1229,7 +1230,8 @@ const STALE_ECJ_HINT: &str = "[hint: 'Unresolved compilation problem' at test ru
 fn has_stale_ecj_failures(r: Option<&SurefireResult>) -> bool {
     r.is_some_and(|x| {
         x.failures.iter().any(|f| {
-            [&f.message, &f.stack_trace, &f.test_output]
+            let trace = f.stack_trace.as_ref().map(ToString::to_string);
+            [&f.message, &trace, &f.test_output]
                 .into_iter()
                 .flatten()
                 .any(|s| s.contains(STALE_ECJ_MARKER))
@@ -1837,6 +1839,12 @@ mod tests {
     use super::super::tests::{build_log, pkgs, test_section, tmp_with_reports};
     use super::*;
     use crate::core::utils::count_tokens;
+
+    /// A trace as surefire's parser hands it over: compacted, here with no
+    /// app packages, so the text passes through as written.
+    fn compacted(text: &str) -> stack_trace::Trace {
+        stack_trace::process(text, &[], 0).expect("non-empty trace")
+    }
 
     // --- Reactor Summary collapse + javac error dedup ---
     // Multi-module reactor with aggregated Surefire output + dual-emitted
@@ -3971,19 +3979,16 @@ mod tests {
         // later test in the same class into an "ApplicationContext failure
         // threshold (1) exceeded" repeat. Only the first carries a diagnostic;
         // the rest must keep their name line and lose the repeated body.
-        let failure = |method: &str, message: &str| {
-            TestFailure {
+        let failure = |method: &str, message: &str| TestFailure {
             test_class: "com.example.app.GitServiceSpec".into(),
             test_method: method.into(),
             kind: FailureKind::Error,
             message: Some(message.into()),
             failure_type: Some("java.lang.IllegalStateException".into()),
-            stack_trace: Some(
-                "java.lang.IllegalStateException: Failed to load ApplicationContext\n\t... 53 framework frames omitted\nCaused by: java.lang.IllegalArgumentException: could not resolve package"
-                    .into(),
-            ),
+            stack_trace: Some(compacted(
+                "java.lang.IllegalStateException: Failed to load ApplicationContext\n\t... 53 framework frames omitted\nCaused by: java.lang.IllegalArgumentException: could not resolve package",
+            )),
             test_output: Some("CONDITIONS EVALUATION REPORT".into()),
-        }
         };
         let failures = vec![
             failure(
@@ -4097,9 +4102,9 @@ mod tests {
                 "Status expected:<201 CREATED> but was:<500 INTERNAL_SERVER_ERROR>".into(),
             ),
             failure_type: Some("java.lang.AssertionError".into()),
-            stack_trace: Some(format!(
+            stack_trace: Some(compacted(&format!(
                 "java.lang.AssertionError: Status expected:<201 CREATED> but was:<500 INTERNAL_SERVER_ERROR>\n\tat com.example.git.ContractVerifierTest.{frame}(ContractVerifierTest.java:42)\n\t... 6 framework frames omitted\nCaused by: java.lang.ClassNotFoundException: com.fasterxml.jackson.databind.PropertyNamingStrategy$PropertyNamingStrategyBase"
-            )),
+            ))),
             test_output: Some(format!(
                 "... ({truncated} lines truncated)\n{{\n  \"error\" : \"Handler dispatch failed: java.lang.NoClassDefFoundError: com/fasterxml/jackson/databind/PropertyNamingStrategy$PropertyNamingStrategyBase\"\n}}"
             )),
@@ -4165,9 +4170,9 @@ mod tests {
             kind: FailureKind::Error,
             message: None,
             failure_type: Some("java.lang.IllegalStateException".into()),
-            stack_trace: Some(format!(
+            stack_trace: Some(compacted(&format!(
                 "java.lang.IllegalStateException: Failed to load ApplicationContext\n{chain}"
-            )),
+            ))),
             test_output: Some(format!(
                 "Update your application's configuration. The following values are valid:\n\n    CONSOLE\n    LOG\n    OFF\n\n{chain}"
             )),
@@ -4421,7 +4426,9 @@ mod tests {
             kind: FailureKind::Error,
             message: None,
             failure_type: Some("java.lang.IllegalStateException".into()),
-            stack_trace: Some("java.lang.IllegalStateException: boom\nCaused by: java.net.ConnectException: refused".into()),
+            stack_trace: Some(compacted(
+                "java.lang.IllegalStateException: boom\nCaused by: java.net.ConnectException: refused",
+            )),
             test_output: Some("Caused by: java.net.ConnectException: refused".into()),
         };
         let mut out = String::new();
@@ -4440,9 +4447,9 @@ mod tests {
             kind: FailureKind::Error,
             message: None,
             failure_type: Some("java.lang.NullPointerException".into()),
-            stack_trace: Some(format!(
+            stack_trace: Some(compacted(&format!(
                 "java.lang.NullPointerException\n\tat com.example.app.Foo.bar(Foo.java:{frame_line})"
-            )),
+            ))),
             test_output: None,
         };
         // Same bare exception type, different frames — too weak an identity
@@ -4466,9 +4473,9 @@ mod tests {
             kind: FailureKind::Error,
             message: Some("boom".into()),
             failure_type: Some("java.lang.IllegalStateException".into()),
-            stack_trace: Some(format!(
+            stack_trace: Some(compacted(&format!(
                 "java.lang.IllegalStateException: boom\nCaused by: {cause}"
-            )),
+            ))),
             test_output: None,
         };
         let failures = vec![
@@ -4494,7 +4501,7 @@ mod tests {
             kind: FailureKind::Failure,
             message: Some(message.into()),
             failure_type: Some("java.lang.AssertionError".into()),
-            stack_trace: Some(trace.into()),
+            stack_trace: Some(compacted(trace)),
             test_output: None,
         };
 
@@ -4562,10 +4569,7 @@ mod tests {
                     .into(),
             ),
             failure_type: Some("java.lang.Error".into()),
-            stack_trace: Some(
-                "java.lang.Error: \n\t... 3 framework frames omitted\n\tat com.example.app.GoldenScenarioTest.<init>(GoldenScenarioTest.java:199)"
-                    .into(),
-            ),
+            stack_trace: Some(compacted("java.lang.Error: \n\t... 3 framework frames omitted\n\tat com.example.app.GoldenScenarioTest.<init>(GoldenScenarioTest.java:199)")),
             test_output: None,
         }
         };
@@ -4607,9 +4611,9 @@ mod tests {
             kind: FailureKind::Failure,
             message: Some(format!("expected:<{n}> but was:<0>")),
             failure_type: Some("java.lang.AssertionError".into()),
-            stack_trace: Some(format!(
+            stack_trace: Some(compacted(&format!(
                 "java.lang.AssertionError: expected:<{n}> but was:<0>\n\tat com.example.app.InvoiceServiceTest.shouldReject{n}(InvoiceServiceTest.java:{n})"
-            )),
+            ))),
             test_output: None,
         };
         let failures: Vec<TestFailure> = (1..=16).map(failure).collect();
@@ -4647,7 +4651,7 @@ mod tests {
             kind: FailureKind::Failure,
             message: Some("boom".into()),
             failure_type: Some("java.lang.AssertionError".into()),
-            stack_trace: Some("java.lang.AssertionError: boom".into()),
+            stack_trace: Some(compacted("java.lang.AssertionError: boom")),
             test_output: None,
         };
         let failures: Vec<TestFailure> = (1..=200).map(failure).collect();
@@ -5361,9 +5365,9 @@ mod tests {
                     kind: FailureKind::Failure,
                     message: Some("expected:<true> but was:<false>".to_string()),
                     failure_type: Some("org.opentest4j.AssertionFailedError".to_string()),
-                    stack_trace: Some(
-                        "at com.example.FooTest.shouldWork(FooTest.java:42)".to_string(),
-                    ),
+                    stack_trace: Some(compacted(
+                        "at com.example.FooTest.shouldWork(FooTest.java:42)",
+                    )),
                     test_output: None,
                 },
                 TestFailure {
@@ -5430,8 +5434,7 @@ mod tests {
         // Real incident 2026-08-07: JDTLS could not see jOOQ generated
         // sources, wrote ECJ stubs into data/target/classes, and 14 tests
         // died at context load with `INVITATION cannot be resolved`.
-        let failure = |method: &str| {
-            TestFailure {
+        let failure = |method: &str| TestFailure {
             test_class: "com.example.app.JooqContextTest".to_string(),
             test_method: method.to_string(),
             kind: FailureKind::Error,
@@ -5439,12 +5442,10 @@ mod tests {
                 "Unresolved compilation problems: \n\tINVITATION cannot be resolved".to_string(),
             ),
             failure_type: Some("java.lang.Error".to_string()),
-            stack_trace: Some(
-                "java.lang.Error: \n\tat com.example.app.JooqContextTest.<init>(JooqContextTest.java:12)"
-                    .to_string(),
-            ),
+            stack_trace: Some(compacted(
+                "java.lang.Error: \n\tat com.example.app.JooqContextTest.<init>(JooqContextTest.java:12)",
+            )),
             test_output: None,
-        }
         };
         let sf = SurefireResult {
             failures: vec![failure("loadsContext"), failure("loadsBeans")],

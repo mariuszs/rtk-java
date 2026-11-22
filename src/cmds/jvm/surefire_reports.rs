@@ -49,7 +49,7 @@ pub struct TestFailure {
     pub kind: FailureKind,
     pub message: Option<String>,
     pub failure_type: Option<String>,
-    pub stack_trace: Option<String>,
+    pub stack_trace: Option<stack_trace::Trace>,
     pub test_output: Option<String>,
 }
 
@@ -1039,7 +1039,8 @@ mod tests {
 
         let trace = f
             .stack_trace
-            .as_deref()
+            .as_ref()
+            .map(ToString::to_string)
             .expect("CDATA stack trace must be captured");
         assert!(
             trace.contains("Caused by:"),
@@ -1072,7 +1073,8 @@ mod tests {
         let result = parse_content(xml, &["com.example".to_string()]).expect("parses");
         let trace = result.failures[0]
             .stack_trace
-            .as_deref()
+            .as_ref()
+            .map(ToString::to_string)
             .expect("escaped trace must be captured");
         assert!(
             trace.contains("a & b <x> R&D"),
@@ -1569,7 +1571,11 @@ WARNING: Dynamic loading of agents will be disallowed by default in a future rel
             .iter()
             .find(|f| f.test_method == "addAssessment")
             .expect("addAssessment failed");
-        let trace = failure.stack_trace.as_deref().expect("trace parsed");
+        let trace = failure
+            .stack_trace
+            .as_ref()
+            .map(ToString::to_string)
+            .expect("trace parsed");
         assert!(
             trace.contains(
                 "but was:<https://api.example.com/candidates/575d83f6-4be6-1075-516b-be2cb327acd3/assessments/90224982-2017-4098-bfc8-48f7b60ec01d>"
