@@ -1172,11 +1172,8 @@ fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32
                 return raw.to_string();
             }
             let mut parts = filter_segments(raw, &ctx.app_packages);
-            if let Some(tests_run) = parts.tests_run.take()
-                && !parts.tests.trim().is_empty()
-            {
-                let enriched = enrich_test_run(tests_run, raw, &ctx);
-                parts.tests = finalize_enriched(enriched, &tee_label_for_filter);
+            if let Some(tests) = enrich_tests_part(&mut parts, raw, &ctx) {
+                parts.tests = finalize_enriched(tests, &tee_label_for_filter);
             }
             compose_multi(&parts)
         },

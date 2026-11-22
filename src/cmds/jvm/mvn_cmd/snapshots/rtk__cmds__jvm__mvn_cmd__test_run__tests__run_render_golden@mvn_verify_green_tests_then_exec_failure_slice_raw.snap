@@ -23,7 +23,6 @@ Did you mean?  DidYouMean::SpellChecker
               ^^^^^^^^^^^^^^^^
 Did you mean?  DidYouMean::SpellChecker
 	from /home/user/.local/share/gem/ruby/gems/bundler-2.2.22/lib/bundler/vendor/thor/lib/thor/error.rb:1:in '<top (required)>'
-[WARNING] no XML reports under target/surefire-reports/
 -- reference line: false
 -- digest:
 (none)

@@ -307,11 +307,34 @@ pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunCont
                 digest,
             }
         }
-        TestFilterResult::TestsThenMojoFailure(text) => {
-            let (sf, fs) = reports();
-            enrich_rendered_text(&text, sf.as_ref(), fs.as_ref())
+        TestFilterResult::TestsThenMojoFailure(mut parts) => {
+            match enrich_tests_part(&mut parts, raw, ctx) {
+                Some(tests) => {
+                    parts.tests = tests.text;
+                    Enriched {
+                        text: compose_multi(&parts),
+                        digest: tests.digest,
+                        reference: tests.reference,
+                    }
+                }
+                None => Enriched::plain(compose_multi(&parts)),
+            }
         }
     }
+}
+
+/// The test part of a run split per plugin, enriched from this run's
+/// reports; `None` when the run printed no test result.
+pub(super) fn enrich_tests_part(
+    parts: &mut MultiParts,
+    raw: &str,
+    ctx: &RunContext,
+) -> Option<Enriched> {
+    let run = parts.tests_run.take()?;
+    if parts.tests.trim().is_empty() {
+        return None;
+    }
+    Some(enrich_test_run(run, raw, ctx))
 }
 
 /// Appended to a failed run's summary when no report of this run was found.
@@ -361,60 +384,6 @@ impl Enriched {
             digest: None,
             reference: false,
         }
-    }
-}
-
-/// Enrichment of text another filter rendered, read the old way: the run's
-/// shape guessed from its prefixes and its `BUILD FAILURE` line. Kept only
-/// until those variants carry their own outcome.
-fn enrich_rendered_text(
-    text_summary: &str,
-    sf: Option<&SurefireResult>,
-    fs: Option<&SurefireResult>,
-) -> Enriched {
-    if !text_summary.starts_with("[INFO]")
-        && !text_summary.starts_with("[ERROR]")
-        && !text_summary.starts_with("[WARNING]")
-    {
-        return Enriched::plain(text_summary.to_string());
-    }
-    let passing = !text_summary.contains("BUILD FAILURE");
-    let digest = render_classes_digest(sf, fs, &PluginMarkers::from_rendered(text_summary));
-
-    if passing {
-        if digest.is_none() {
-            return Enriched::plain(text_summary.to_string());
-        }
-        let (head, build_footer) = match text_summary.strip_suffix("\n[INFO] BUILD SUCCESS") {
-            Some(head) => (head, true),
-            None => (text_summary, false),
-        };
-        let markers = PluginMarkers::from_rendered(head);
-        let (text, reference) = match (&markers.failsafe, sf) {
-            (Some(fs_marker), Some(_)) if markers.is_dual() => {
-                let idx = head.find(fs_marker.as_str()).unwrap_or(head.len());
-                let before = head[..idx].trim_end_matches('\n');
-                render_pass_inline(before, Some(&head[idx..]), build_footer, sf, fs)
-            }
-            _ => render_pass_inline(head, None, build_footer, sf, fs),
-        };
-        return Enriched {
-            text,
-            digest,
-            reference,
-        };
-    }
-    if sf.is_none() && fs.is_none() {
-        return Enriched::plain(format!("{text_summary}\n{NO_REPORTS_WARNING}"));
-    }
-    let without_failures = match text_summary.find("\n[ERROR] Failures:\n") {
-        Some(idx) => text_summary[..idx].trim_end(),
-        None => text_summary,
-    };
-    Enriched {
-        text: render_enriched(text_summary, without_failures, sf, fs),
-        reference: digest.is_some(),
-        digest,
     }
 }
 
@@ -1296,21 +1265,6 @@ impl PluginMarkers {
         }
     }
 
-    /// Markers from an already-rendered summary (the enrichment step gets
-    /// the text, not the parse state).
-    fn from_rendered(text: &str) -> Self {
-        let mut markers = Self::default();
-        for line in text.lines() {
-            if let Some(caps) = PLUGIN_MARKER_RE.captures(line) {
-                markers.record(
-                    classify_marker(caps.get(1).map_or("", |m| m.as_str())),
-                    line,
-                );
-            }
-        }
-        markers
-    }
-
     fn is_dual(&self) -> bool {
         self.surefire.is_some() && self.failsafe.is_some()
     }
@@ -1393,9 +1347,9 @@ pub(super) enum TestFilterResult {
     Tests(TestRunOutcome),
     /// The build succeeded without running a test.
     NoTests,
-    /// The tests finished green and a later mojo failed the build; rendered
-    /// by the multi-goal filter, which isolates that mojo.
-    TestsThenMojoFailure(String),
+    /// The tests finished green and a later mojo failed the build: the run
+    /// split per plugin as a multi-goal run is, which isolates that mojo.
+    TestsThenMojoFailure(Box<MultiParts>),
     /// Output another filter rendered because the run never produced a test
     /// result: an `mvnd` lane-tagged reactor (raw), a build that failed
     /// before its tests or whose fork crashed (compile filter), a Maven that
@@ -1409,7 +1363,8 @@ impl TestFilterResult {
         match self {
             Self::Tests(outcome) => outcome.render_text(true),
             Self::NoTests => NO_TESTS_LINE.to_string(),
-            Self::TestsThenMojoFailure(text) | Self::Delegated(text) => text.clone(),
+            Self::TestsThenMojoFailure(parts) => compose_multi(parts),
+            Self::Delegated(text) => text.clone(),
         }
     }
 
@@ -1418,7 +1373,8 @@ impl TestFilterResult {
         match self {
             Self::Tests(outcome) => outcome.render_text(true),
             Self::NoTests => NO_TESTS_LINE.to_string(),
-            Self::TestsThenMojoFailure(text) | Self::Delegated(text) => text,
+            Self::TestsThenMojoFailure(parts) => compose_multi(&parts),
+            Self::Delegated(text) => text,
         }
     }
 }
@@ -1772,7 +1728,13 @@ pub(super) fn parse_test_run(output: &str, app_packages: &[String]) -> TestFilte
         // Line-wise: the marker regex is `^`-anchored without `(?m)`.
         let has_markers = clean.lines().any(|l| PLUGIN_MARKER_RE.is_match(l.trim()));
         if state != TestParseState::Testing && has_markers {
-            return TestFilterResult::TestsThenMojoFailure(filter_mvn_multi(output, app_packages));
+            if multi_goal_needs_raw(output) {
+                return TestFilterResult::Delegated(output.to_string());
+            }
+            return TestFilterResult::TestsThenMojoFailure(Box::new(filter_segments(
+                output,
+                app_packages,
+            )));
         }
         return TestFilterResult::Delegated(filter_mvn_compile(output));
     }
@@ -2900,6 +2862,42 @@ mod tests {
                 assert!(out.digest.is_none() && !out.reference, "{case}: digest");
             }
         }
+    }
+
+    /// Green tests followed by a failing mojo (here an `exec` step) kept
+    /// their per-class breakdown only in the digest file, behind a
+    /// `[full per-class report: …]` line: the agent had to open a file to
+    /// see what the same tests show inline on a clean build.
+    #[test]
+    fn green_tests_before_a_failing_mojo_list_their_classes_inline() {
+        let raw = include_str!(
+            "../../../../tests/fixtures/mvn_verify_green_tests_then_exec_failure_slice_raw.txt"
+        );
+        let class = "com.example.api.candidates.CandidateControllerTest";
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("target/surefire-reports");
+        std::fs::create_dir_all(&dir).expect("report dir");
+        let xml = include_str!(
+            "../../../../tests/fixtures/surefire_xml/TEST-com.example.auth.user.UsersTest.xml"
+        )
+        .replace("com.example.auth.user.UsersTest", class);
+        std::fs::write(dir.join(format!("TEST-{class}.xml")), xml).expect("write report");
+
+        let out = render_test_run(raw, &run_in(tmp.path()));
+        let line = format!("[INFO] Tests run: 5 -- in {class}");
+        let at = |needle: &str| {
+            out.text
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} missing:\n{}", out.text))
+        };
+        assert!(
+            at(&line) < at("[ERROR] Command execution failed."),
+            "\n{}",
+            out.text
+        );
+        assert!(at("[INFO] Tests run: 139") < at(&line), "\n{}", out.text);
+        assert!(!out.reference, "one class fits inline:\n{}", out.text);
+        assert!(out.digest.is_some(), "the digest is still written");
     }
 
     /// [`render_pass_inline`] on a stdout pass summary: the aggregate block
