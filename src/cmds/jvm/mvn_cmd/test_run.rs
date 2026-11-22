@@ -243,30 +243,94 @@ impl RunContext {
 
 /// Render a test run's stdout: the text filter, then — when the context says
 /// where — this run's XML reports. The one entry the test runners share.
-pub(super) fn render_test_run(raw: &str, goal: &str, ctx: &RunContext) -> Enriched {
-    let filtered = filter_mvn_tests_with_goal(raw, goal, &ctx.app_packages);
-    enrich_test_text(filtered, raw, goal, ctx)
+pub(super) fn render_test_run(raw: &str, ctx: &RunContext) -> Enriched {
+    enrich_test_run(parse_test_run(raw, &ctx.app_packages), raw, ctx)
 }
 
-/// The report half of [`render_test_run`], for a caller that rendered the
-/// test text itself (a multi-goal run's test segments).
-pub(super) fn enrich_test_text(
-    filtered: String,
-    raw: &str,
-    goal: &str,
-    ctx: &RunContext,
-) -> Enriched {
-    match &ctx.reports {
-        None => Enriched {
-            text: filtered,
-            digest: None,
-            reference: false,
-        },
-        Some(lookup) => {
-            let scope = ReportScope::for_run(lookup.started_at, raw);
-            enrich_with_reports(&filtered, &lookup.root, scope, &ctx.app_packages, goal)
+/// The report half of [`render_test_run`], for a caller that parsed the
+/// test stdout itself (a multi-goal run's test segments). `raw` is the whole
+/// run's stdout: its `Running` lines scope the reports.
+pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunContext) -> Enriched {
+    let Some(lookup) = &ctx.reports else {
+        return Enriched::plain(result.into_text());
+    };
+    let scope = ReportScope::for_run(lookup.started_at, raw);
+    let (sf, fs) = read_reports(&lookup.root, &scope, &ctx.app_packages);
+    let (sf, fs) = (sf.as_ref(), fs.as_ref());
+    match result {
+        TestFilterResult::Tests(outcome) => {
+            let text = outcome.render_text(true);
+            let digest = render_classes_digest(sf, fs, &outcome.printed_markers());
+            if outcome.passed() {
+                // Fallback invariant: no parsed reports -> summary unchanged, silently.
+                if digest.is_none() {
+                    return Enriched::plain(text);
+                }
+                let (surefire, failsafe) = outcome.aggregate_blocks();
+                let (text, reference) =
+                    render_pass_inline(&surefire, failsafe.as_deref(), true, sf, fs);
+                return Enriched {
+                    text,
+                    digest,
+                    reference,
+                };
+            }
+            if sf.is_none() && fs.is_none() {
+                return Enriched::plain(format!("{text}\n{NO_REPORTS_WARNING}"));
+            }
+            Enriched {
+                text: render_enriched(&text, &outcome.render_text(false), sf, fs),
+                reference: digest.is_some(),
+                digest,
+            }
+        }
+        TestFilterResult::NoTests => {
+            if sf.is_none() && fs.is_none() {
+                return Enriched::plain(
+                    "[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)"
+                        .to_string(),
+                );
+            }
+            let digest = render_classes_digest(sf, fs, &PluginMarkers::default());
+            Enriched {
+                text: render_enriched(NO_TESTS_LINE, NO_TESTS_LINE, sf, fs),
+                reference: digest.is_some(),
+                digest,
+            }
+        }
+        TestFilterResult::TestsThenMojoFailure(text) | TestFilterResult::Delegated(text) => {
+            enrich_rendered_text(&text, sf, fs)
         }
     }
+}
+
+/// Appended to a failed run's summary when no report of this run was found.
+const NO_REPORTS_WARNING: &str = "[WARNING] no XML reports under target/surefire-reports/";
+
+/// This run's Surefire and Failsafe reports under `root`, reactor modules
+/// included (depth-1 walk).
+fn read_reports(
+    root: &Path,
+    scope: &ReportScope,
+    app_packages: &[String],
+) -> (Option<SurefireResult>, Option<SurefireResult>) {
+    let (sf_dirs, fs_dirs) = discover_report_dirs(root);
+    let sf = collect_reports(&sf_dirs, scope, app_packages, root);
+    let fs = collect_reports(&fs_dirs, scope, app_packages, root);
+    // Class scoping matched nothing although the run announced classes: the
+    // `Running` lines carry phrased names (`usePhrasedClassNameInRunning`),
+    // not class names. Fall back to the time window rather than lose every
+    // report. Qualified names that match nothing mean this run wrote no
+    // report (a crashed fork), and the window alone would admit a concurrent
+    // build's.
+    if scope.suites_are_phrased() && counts(sf.as_ref()).0 + counts(fs.as_ref()).0 == 0 {
+        let unscoped = scope.without_suites();
+        return (
+            collect_reports(&sf_dirs, &unscoped, app_packages, root),
+            collect_reports(&fs_dirs, &unscoped, app_packages, root),
+        );
+    }
+    (sf, fs)
 }
 
 /// Result of enrichment: the (possibly extended) text summary plus optional
@@ -279,88 +343,68 @@ pub(crate) struct Enriched {
     pub(crate) reference: bool,
 }
 
-/// Wrap the text-filter summary with structured failure details sourced from
-/// `target/surefire-reports/` and `target/failsafe-reports/` XML files.
-/// Discovers per-module report dirs in reactor builds (depth-1 walk).
-///
-/// Passing runs are also enriched: a per-class breakdown is inlined when it
-/// fits (see `MAX_INLINE_CLASSES`/`MAX_INLINE_SKIPPED`), otherwise the
-/// summary is left unchanged and the full breakdown goes only into the
-/// returned digest, with `reference` signaling a
-/// "[full per-class report: <path>]" pointer line is needed.
-///
-/// Only reports inside `scope` are read (see [`ReportScope`]); a bare
-/// `SystemTime` is the time gate alone.
-pub(crate) fn enrich_with_reports(
+impl Enriched {
+    /// Text alone: no digest to write, no reference line.
+    fn plain(text: String) -> Self {
+        Self {
+            text,
+            digest: None,
+            reference: false,
+        }
+    }
+}
+
+/// Enrichment of text another filter rendered, read the old way: the run's
+/// shape guessed from its prefixes and its `BUILD FAILURE` line. Kept only
+/// until those variants carry their own outcome.
+fn enrich_rendered_text(
     text_summary: &str,
-    cwd: &std::path::Path,
-    scope: impl Into<ReportScope>,
-    app_packages: &[String],
-    goal: &str,
+    sf: Option<&SurefireResult>,
+    fs: Option<&SurefireResult>,
 ) -> Enriched {
-    let scope = scope.into();
-    let passthrough = |text: String| Enriched {
-        text,
-        digest: None,
-        reference: false,
-    };
     if !text_summary.starts_with("[INFO]")
         && !text_summary.starts_with("[ERROR]")
         && !text_summary.starts_with("[WARNING]")
     {
-        return passthrough(text_summary.to_string());
+        return Enriched::plain(text_summary.to_string());
     }
-
-    let zero_tests = text_summary == "[WARNING] No tests were executed!";
-    let has_failures = text_summary.contains("BUILD FAILURE");
-    // NOTE: replaces the old `looks_clean` substring check ("passed (" missed
-    // "N passed, K skipped (t)" summaries) — a run is passing iff it neither
-    // failed nor ran zero tests.
-    let passing = !zero_tests && !has_failures;
-
-    let (sf_dirs, fs_dirs) = discover_report_dirs(cwd);
-    let mut sf = collect_reports(&sf_dirs, &scope, app_packages, cwd);
-    let mut fs = collect_reports(&fs_dirs, &scope, app_packages, cwd);
-    // Class scoping matched nothing although the run announced classes: the
-    // `Running` lines carry phrased names (`usePhrasedClassNameInRunning`),
-    // not class names. Fall back to the time window rather than lose every
-    // report. Qualified names that match nothing mean this run wrote no
-    // report (a crashed fork), and the window alone would admit a concurrent
-    // build's.
-    if scope.suites_are_phrased() && counts(sf.as_ref()).0 + counts(fs.as_ref()).0 == 0 {
-        let unscoped = scope.without_suites();
-        sf = collect_reports(&sf_dirs, &unscoped, app_packages, cwd);
-        fs = collect_reports(&fs_dirs, &unscoped, app_packages, cwd);
-    }
-    let markers = PluginMarkers::from_rendered(text_summary);
-    let digest = render_classes_digest(goal, sf.as_ref(), fs.as_ref(), &markers);
+    let passing = !text_summary.contains("BUILD FAILURE");
+    let digest = render_classes_digest(sf, fs, &PluginMarkers::from_rendered(text_summary));
 
     if passing {
-        // Fallback invariant: no parsed reports -> summary unchanged, silently.
         if digest.is_none() {
-            return passthrough(text_summary.to_string());
+            return Enriched::plain(text_summary.to_string());
         }
-        let (text, reference) = render_pass_inline(text_summary, sf.as_ref(), fs.as_ref());
+        let (head, build_footer) = match text_summary.strip_suffix("\n[INFO] BUILD SUCCESS") {
+            Some(head) => (head, true),
+            None => (text_summary, false),
+        };
+        let markers = PluginMarkers::from_rendered(head);
+        let (text, reference) = match (&markers.failsafe, sf) {
+            (Some(fs_marker), Some(_)) if markers.is_dual() => {
+                let idx = head.find(fs_marker.as_str()).unwrap_or(head.len());
+                let before = head[..idx].trim_end_matches('\n');
+                render_pass_inline(before, Some(&head[idx..]), build_footer, sf, fs)
+            }
+            _ => render_pass_inline(head, None, build_footer, sf, fs),
+        };
         return Enriched {
             text,
             digest,
             reference,
         };
     }
-
-    match (zero_tests, &sf, &fs) {
-        (true, None, None) => passthrough(
-            "[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)"
-                .to_string(),
-        ),
-        (false, None, None) => passthrough(format!(
-            "{text_summary}\n[WARNING] no XML reports under target/surefire-reports/"
-        )),
-        _ => Enriched {
-            text: render_enriched(text_summary, sf.as_ref(), fs.as_ref()),
-            reference: digest.is_some(),
-            digest,
-        },
+    if sf.is_none() && fs.is_none() {
+        return Enriched::plain(format!("{text_summary}\n{NO_REPORTS_WARNING}"));
+    }
+    let without_failures = match text_summary.find("\n[ERROR] Failures:\n") {
+        Some(idx) => text_summary[..idx].trim_end(),
+        None => text_summary,
+    };
+    Enriched {
+        text: render_enriched(text_summary, without_failures, sf, fs),
+        reference: digest.is_some(),
+        digest,
     }
 }
 
@@ -443,7 +487,6 @@ fn all_skipped<'a>(
 /// answered by the grouping, and the per-plugin `Tests run:` lines agents
 /// grep for are there.
 fn render_classes_digest(
-    _goal: &str,
     surefire: Option<&SurefireResult>,
     failsafe: Option<&SurefireResult>,
     markers: &PluginMarkers,
@@ -551,8 +594,14 @@ fn push_digest_skipped(out: &mut String, skipped: &mut [&surefire_reports::Skipp
 /// Hybrid inline rendering for passing runs. Returns the (possibly extended)
 /// summary and whether the digest reference line is required — true when the
 /// class list or skipped names exceed the inline caps.
+///
+/// `head` is the aggregate block — on a dual render the surefire part, with
+/// the failsafe part (its marker and total) in `failsafe_block`; `footer`
+/// says whether the summary ended in `BUILD SUCCESS`.
 fn render_pass_inline(
-    text_summary: &str,
+    head: &str,
+    failsafe_block: Option<&str>,
+    footer: bool,
     surefire: Option<&SurefireResult>,
     failsafe: Option<&SurefireResult>,
 ) -> (String, bool) {
@@ -582,41 +631,34 @@ fn render_pass_inline(
         block
     };
 
-    // The pass summary ends with a maven-native "BUILD SUCCESS" footer; the
-    // inline breakdown slots in before it so the footer stays the last line.
-    let (head, build_footer) = match text_summary.strip_suffix("\n[INFO] BUILD SUCCESS") {
-        Some(head) => (head, true),
-        None => (text_summary, false),
-    };
     // A dual render (surefire and failsafe totals under their markers) gets
     // each plugin's classes under its own total: surefire's before the
-    // failsafe marker, failsafe's at the end.
-    let markers = PluginMarkers::from_rendered(head);
-    let mut out = match (&markers.failsafe, surefire) {
-        (Some(fs_marker), Some(_)) if markers.is_dual() => {
-            let idx = head.find(fs_marker.as_str()).unwrap_or(head.len());
-            let before = head[..idx].trim_end_matches('\n');
-            format!(
-                "{before}{}\n{}{}",
-                breakdown(surefire),
-                &head[idx..],
-                breakdown(failsafe)
-            )
-        }
-        _ => format!("{head}{}{}", breakdown(surefire), breakdown(failsafe)),
+    // failsafe marker, failsafe's at the end. The breakdown slots in before
+    // the maven-native "BUILD SUCCESS" footer, which stays the last line.
+    let mut out = match failsafe_block {
+        Some(failsafe_block) => format!(
+            "{head}{}\n{failsafe_block}{}",
+            breakdown(surefire),
+            breakdown(failsafe)
+        ),
+        None => format!("{head}{}{}", breakdown(surefire), breakdown(failsafe)),
     };
-    if build_footer {
+    if footer {
         out.push_str("\n[INFO] BUILD SUCCESS");
     }
     (out, needs_reference)
 }
 
+/// A failed (or test-less) run's summary with its XML failures, footer and
+/// hints. `summary` is the stdout render; `summary_without_failures` the
+/// same without the failures stdout listed, used when XML lists its own.
 fn render_enriched(
-    text_summary: &str,
+    summary: &str,
+    summary_without_failures: &str,
     surefire: Option<&SurefireResult>,
     failsafe: Option<&SurefireResult>,
 ) -> String {
-    let full = render_enriched_capped(text_summary, surefire, failsafe, None);
+    let full = render_enriched_capped(summary, summary_without_failures, surefire, failsafe, None);
     let has_output = [surefire, failsafe].into_iter().flatten().any(|r| {
         r.failures
             .iter()
@@ -629,7 +671,13 @@ fn render_enriched(
     // name, message and frames instead of the host cutting whole ones out.
     let mut capped = full;
     for cap in CAPTURED_LINE_STEPS {
-        capped = render_enriched_capped(text_summary, surefire, failsafe, Some(cap));
+        capped = render_enriched_capped(
+            summary,
+            summary_without_failures,
+            surefire,
+            failsafe,
+            Some(cap),
+        );
         if capped.len() <= RENDER_BUDGET {
             break;
         }
@@ -638,7 +686,8 @@ fn render_enriched(
 }
 
 fn render_enriched_capped(
-    text_summary: &str,
+    summary: &str,
+    summary_without_failures: &str,
     surefire: Option<&SurefireResult>,
     failsafe: Option<&SurefireResult>,
     captured_cap: Option<usize>,
@@ -649,9 +698,9 @@ fn render_enriched_capped(
     // XML enrichment is authoritative (stack trace, captured output) — drop the
     // text filter's `Failures:` block to avoid duplicating the same failures.
     let mut out = if sf_has_failures || fs_has_failures {
-        strip_text_failures_block(text_summary)
+        summary_without_failures.to_string()
     } else {
-        text_summary.to_string()
+        summary.to_string()
     };
 
     if let Some(sf) = surefire
@@ -685,15 +734,6 @@ fn render_enriched_capped(
     }
 
     out
-}
-
-/// Truncate the text-filter's `\n[ERROR] Failures:\n...` block so XML
-/// enrichment can replace it without duplicating the same test names.
-fn strip_text_failures_block(text_summary: &str) -> String {
-    match text_summary.find("\n[ERROR] Failures:\n") {
-        Some(idx) => text_summary[..idx].trim_end().to_string(),
-        None => text_summary.to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -1221,12 +1261,7 @@ fn has_stale_ecj_failures(r: Option<&SurefireResult>) -> bool {
 /// Filter `mvn test` output using a state machine parser.
 #[cfg(test)]
 pub(crate) fn filter_mvn_test(output: &str) -> String {
-    render_test_run(output, "test", &RunContext::text_only()).text
-}
-
-#[cfg(test)]
-pub(crate) fn filter_mvn_verify(output: &str) -> String {
-    render_test_run(output, "verify", &RunContext::text_only()).text
+    render_test_run(output, &RunContext::text_only()).text
 }
 
 /// First `[INFO] --- surefire… ---` / `--- failsafe… ---` marker line seen in
@@ -1301,26 +1336,29 @@ impl PluginTotals {
         all
     }
 
-    /// The aggregate block: one summed line, or — when failsafe contributed
-    /// a `Results:` block and both plugins are identifiable by a marker —
-    /// each plugin's total under its own (first) marker line. A reactor sums
-    /// a plugin's modules into one line, as the single line always did.
-    fn render(&self, markers: &PluginMarkers) -> String {
+    /// The aggregate block split per plugin — `None` unless failsafe
+    /// contributed a `Results:` block and both plugins are identifiable by a
+    /// marker, in which case each plugin's total goes under its own (first)
+    /// marker line: `(surefire part, failsafe part)`, the surefire part empty
+    /// when surefire printed no `Results:`. Otherwise the render is one summed
+    /// line; a reactor sums a plugin's modules into one line, as it always did.
+    fn render_dual(&self, markers: &PluginMarkers) -> Option<(String, String)> {
         if self.failsafe_sections == 0 || !markers.is_dual() {
-            return aggregate_line(&self.combined());
+            return None;
         }
-        let mut lines: Vec<String> = Vec::with_capacity(4);
+        let mut surefire: Vec<String> = Vec::with_capacity(2);
         if self.surefire_sections > 0 {
             if let Some(m) = &markers.surefire {
-                lines.push(m.clone());
+                surefire.push(m.clone());
             }
-            lines.push(aggregate_line(&self.surefire));
+            surefire.push(aggregate_line(&self.surefire));
         }
+        let mut failsafe: Vec<String> = Vec::with_capacity(2);
         if let Some(m) = &markers.failsafe {
-            lines.push(m.clone());
+            failsafe.push(m.clone());
         }
-        lines.push(aggregate_line(&self.failsafe));
-        lines.join("\n")
+        failsafe.push(aggregate_line(&self.failsafe));
+        Some((surefire.join("\n"), failsafe.join("\n")))
     }
 }
 
@@ -1338,6 +1376,159 @@ fn aggregate_line(counts: &TestSummary) -> String {
     )
 }
 
+/// What the text filter made of a test run's stdout. Enrichment reads the
+/// variant instead of guessing the run's shape from the rendered text.
+pub(super) enum TestFilterResult {
+    /// The run reached its test block and Surefire's `Results:` counts.
+    Tests(TestRunOutcome),
+    /// The build succeeded without running a test.
+    NoTests,
+    /// The tests finished green and a later mojo failed the build; rendered
+    /// by the multi-goal filter, which isolates that mojo.
+    TestsThenMojoFailure(String),
+    /// Output another filter rendered because the run never produced a test
+    /// result: an `mvnd` lane-tagged reactor (raw), a build that failed
+    /// before its tests or whose fork crashed (compile filter), a Maven that
+    /// died before the reactor started (bootstrap block).
+    Delegated(String),
+}
+
+impl TestFilterResult {
+    /// The stdout-only render.
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Tests(outcome) => outcome.render_text(true),
+            Self::NoTests => NO_TESTS_LINE.to_string(),
+            Self::TestsThenMojoFailure(text) | Self::Delegated(text) => text.clone(),
+        }
+    }
+
+    /// The stdout-only render, consuming the result.
+    pub(super) fn into_text(self) -> String {
+        match self {
+            Self::Tests(outcome) => outcome.render_text(true),
+            Self::NoTests => NO_TESTS_LINE.to_string(),
+            Self::TestsThenMojoFailure(text) | Self::Delegated(text) => text,
+        }
+    }
+}
+
+/// Surefire's own line for a run that executed no test.
+const NO_TESTS_LINE: &str = "[WARNING] No tests were executed!";
+
+/// A test run as the stdout reported it: per-plugin totals, the failures it
+/// printed, and what the render needs to label them.
+pub(super) struct TestRunOutcome {
+    totals: PluginTotals,
+    markers: PluginMarkers,
+    /// The first `MAX_FAILURES_SHOWN` failures, in stdout order.
+    failures: Vec<FailureEntry>,
+    /// Every failure stdout printed, shown or not.
+    failures_seen: usize,
+    /// A failure ran into stale IDE-compiled classes (see `STALE_ECJ_HINT`).
+    stale_ecj: bool,
+}
+
+impl TestRunOutcome {
+    fn passed(&self) -> bool {
+        let counts = self.totals.combined();
+        counts.failures == 0 && counts.errors == 0
+    }
+
+    /// The aggregate block, split where a dual render puts the failsafe
+    /// marker: `(surefire part, Some(failsafe part))` when each plugin's
+    /// total is printed under its marker, `(summed line, None)` otherwise.
+    fn aggregate_blocks(&self) -> (String, Option<String>) {
+        match self.totals.render_dual(&self.markers) {
+            Some((surefire, failsafe)) => (surefire, Some(failsafe)),
+            None => (aggregate_line(&self.totals.combined()), None),
+        }
+    }
+
+    /// The plugin markers the render printed — only a dual render prints
+    /// any; the class digest groups by them.
+    fn printed_markers(&self) -> PluginMarkers {
+        match self.totals.render_dual(&self.markers) {
+            Some(_) => PluginMarkers {
+                surefire: (self.totals.surefire_sections > 0)
+                    .then(|| self.markers.surefire.clone())
+                    .flatten(),
+                failsafe: self.markers.failsafe.clone(),
+            },
+            None => PluginMarkers::default(),
+        }
+    }
+
+    /// Maven's own summary line(s), the verdict and — with `failures_block`
+    /// — the failures stdout printed. Without it a failed run ends at its
+    /// verdict, for a render that lists the failures from XML instead.
+    fn render_text(&self, failures_block: bool) -> String {
+        let (surefire, failsafe) = self.aggregate_blocks();
+        let aggregate = match failsafe {
+            Some(failsafe) if surefire.is_empty() => failsafe,
+            Some(failsafe) => format!("{surefire}\n{failsafe}"),
+            None => surefire,
+        };
+        if self.passed() {
+            // Frame only — enrichment (per-class breakdown) is slotted in by
+            // render_pass_inline, before the BUILD footer.
+            return format!("{aggregate}\n[INFO] BUILD SUCCESS");
+        }
+        if !failures_block && !self.failures.is_empty() {
+            return format!("{aggregate}\n[INFO] BUILD FAILURE");
+        }
+
+        let mut result = format!("{aggregate}\n[INFO] BUILD FAILURE\n");
+        if !self.failures.is_empty() {
+            result.push_str("\n[ERROR] Failures:\n");
+        }
+        for failure in &self.failures {
+            // Maven's per-test coord form: `Class.method <<< FAILURE!`, [ERROR]-prefixed.
+            writeln!(result, "[ERROR]   {} <<< FAILURE!", failure.name).ok();
+            // Same root-cause budget as the XML path's `stack_trace::process`: the
+            // last `Caused by:`, or the header itself when there is no chain.
+            let root = failure
+                .details
+                .iter()
+                .rposition(|d| d.starts_with("Caused by:"))
+                .unwrap_or(0);
+            for (di, detail) in failure.details.iter().enumerate() {
+                let rendered = if di == 0 {
+                    shorten_exception_header(detail)
+                } else {
+                    detail.clone()
+                };
+                let rendered = if di == root {
+                    stack_trace::truncate_root_header(&rendered)
+                } else if rendered.contains('\n') {
+                    stack_trace::wrapper_header(&rendered).join("\n")
+                } else {
+                    truncate(&rendered, MAX_LINE_LENGTH)
+                };
+                for line in rendered.lines() {
+                    writeln!(result, "[ERROR]     {line}").ok();
+                }
+            }
+        }
+        if self.failures_seen > MAX_FAILURES_SHOWN {
+            // Same `[ERROR]`-prefixed shape as render_failure_block's overflow
+            // line (which also follows a blank separator) — every emitted line
+            // stays a Maven-prefixed subset.
+            writeln!(
+                result,
+                "\n[ERROR]   ... +{} more failures",
+                self.failures_seen - MAX_FAILURES_SHOWN
+            )
+            .ok();
+        }
+        if self.stale_ecj {
+            result.push('\n');
+            result.push_str(STALE_ECJ_HINT);
+        }
+        result.trim().to_string()
+    }
+}
+
 /// Shared state machine parser for test-producing goals (`test`, `verify`).
 ///
 /// States: Preamble -> Testing -> Summary -> Done
@@ -1345,13 +1536,9 @@ fn aggregate_line(counts: &TestSummary) -> String {
 /// - Testing: collect failure details from [ERROR] headers and assertion lines
 /// - Summary: parse final "Tests run:" line, BUILD SUCCESS/FAILURE, Total time
 /// - Done: stop at Help boilerplate
-pub(super) fn filter_mvn_tests_with_goal(
-    output: &str,
-    goal: &str,
-    app_packages: &[String],
-) -> String {
+pub(super) fn parse_test_run(output: &str, app_packages: &[String]) -> TestFilterResult {
     if is_untaggable_daemon_reactor(output) {
-        return output.to_string();
+        return TestFilterResult::Delegated(output.to_string());
     }
     let clean = strip_ansi(output);
     let mut state = TestParseState::Preamble;
@@ -1534,7 +1721,7 @@ pub(super) fn filter_mvn_tests_with_goal(
         //       would hide the actual errors from the user. Fall back to
         //       the compile filter so the error block reaches them.
         if clean.contains("BUILD FAILURE") {
-            return filter_mvn_compile(output);
+            return TestFilterResult::Delegated(filter_mvn_compile(output));
         }
         //   (c) Maven died before the reactor ever started — an unresolvable
         //       build extension, a broken settings.xml, a bad -D argument. It
@@ -1547,12 +1734,10 @@ pub(super) fn filter_mvn_tests_with_goal(
         if !clean.contains("BUILD SUCCESS") {
             let block = bootstrap_error_block(&clean);
             if !block.is_empty() {
-                return block;
+                return TestFilterResult::Delegated(block);
             }
         }
-        // Surefire's own native line — no synthetic `mvn <goal>:` prose.
-        let _ = goal; // goal no longer interpolated into the no-tests line
-        return "[WARNING] No tests were executed!".to_string();
+        return TestFilterResult::NoTests;
     }
 
     let counts = totals.combined();
@@ -1577,73 +1762,21 @@ pub(super) fn filter_mvn_tests_with_goal(
         // Line-wise: the marker regex is `^`-anchored without `(?m)`.
         let has_markers = clean.lines().any(|l| PLUGIN_MARKER_RE.is_match(l.trim()));
         if state != TestParseState::Testing && has_markers {
-            return filter_mvn_multi(output, app_packages);
+            return TestFilterResult::TestsThenMojoFailure(filter_mvn_multi(output, app_packages));
         }
-        return filter_mvn_compile(output);
+        return TestFilterResult::Delegated(filter_mvn_compile(output));
     }
 
-    // Maven's own summary line(s), prefixed exactly as surefire prints them:
-    // `[INFO]` on a clean pass, `[ERROR]` when there are failures/errors.
-    // Two lines under their plugin markers when failsafe also ran.
-    let aggregate = totals.render(&markers);
-
-    if !has_failures {
-        // Frame only — enrichment (per-class breakdown) is slotted in by
-        // render_pass_inline, before the BUILD footer.
-        return format!("{aggregate}\n[INFO] BUILD SUCCESS");
-    }
-
-    let mut result = format!("{aggregate}\n[INFO] BUILD FAILURE\n");
-    if !failures.is_empty() {
-        result.push_str("\n[ERROR] Failures:\n");
-    }
-    for failure in failures.iter() {
-        // Maven's per-test coord form: `Class.method <<< FAILURE!`, [ERROR]-prefixed.
-        writeln!(result, "[ERROR]   {} <<< FAILURE!", failure.name).ok();
-        // Same root-cause budget as the XML path's `stack_trace::process`: the
-        // last `Caused by:`, or the header itself when there is no chain.
-        let root = failure
-            .details
-            .iter()
-            .rposition(|d| d.starts_with("Caused by:"))
-            .unwrap_or(0);
-        for (di, detail) in failure.details.iter().enumerate() {
-            let rendered = if di == 0 {
-                shorten_exception_header(detail)
-            } else {
-                detail.clone()
-            };
-            let rendered = if di == root {
-                stack_trace::truncate_root_header(&rendered)
-            } else if rendered.contains('\n') {
-                stack_trace::wrapper_header(&rendered).join("\n")
-            } else {
-                truncate(&rendered, MAX_LINE_LENGTH)
-            };
-            for line in rendered.lines() {
-                writeln!(result, "[ERROR]     {line}").ok();
-            }
-        }
-    }
-    if total_failures_seen > MAX_FAILURES_SHOWN {
-        // Same `[ERROR]`-prefixed shape as render_failure_block's overflow
-        // line (which also follows a blank separator) — every emitted line
-        // stays a Maven-prefixed subset.
-        writeln!(
-            result,
-            "\n[ERROR]   ... +{} more failures",
-            total_failures_seen - MAX_FAILURES_SHOWN
-        )
-        .ok();
-    }
     // Stdout carries the marker only inside runtime stack traces, so a plain
-    // substring check is safe here; XML enrichment (when it runs) strips this
-    // block and re-derives the same hint from the parsed failures.
-    if clean.contains(STALE_ECJ_MARKER) {
-        result.push('\n');
-        result.push_str(STALE_ECJ_HINT);
-    }
-    result.trim().to_string()
+    // substring check is safe here; XML enrichment (when it runs) drops the
+    // stdout failures and re-derives the same hint from the parsed ones.
+    TestFilterResult::Tests(TestRunOutcome {
+        totals,
+        markers,
+        failures,
+        failures_seen: total_failures_seen,
+        stale_ecj: has_failures && clean.contains(STALE_ECJ_MARKER),
+    })
 }
 
 /// Returns true for Java framework stack frames that should be stripped.
@@ -1936,7 +2069,7 @@ mod tests {
             ("mvn_test_pass_large_ansi", include_str!("../../../../tests/fixtures/mvn_test_pass_large_ansi.txt"), filter_mvn_test, 94.0),
             // A 2.8k-char slice: the two plugin markers that keep unit and
             // integration totals apart weigh points here and ~0 on a real run.
-            ("mvn_verify_auth", include_str!("../../../../tests/fixtures/mvn_verify_auth.txt"), filter_mvn_verify, 85.0),
+            ("mvn_verify_auth", include_str!("../../../../tests/fixtures/mvn_verify_auth.txt"), filter_mvn_test, 85.0),
             // --- compile-like ---
             ("mvn_compile_auth", include_str!("../../../../tests/fixtures/mvn_compile_auth.txt"), filter_mvn_compile, 90.0),
             ("mvn_compile_quiet_liquibase_jul_raw", include_str!("../../../../tests/fixtures/mvn_compile_quiet_liquibase_jul_raw.txt"), filter_mvn_compile, 90.0),
@@ -2307,7 +2440,7 @@ mod tests {
         let input = include_str!(
             "../../../../tests/fixtures/mvn_verify_green_tests_then_exec_failure_slice_raw.txt"
         );
-        let out = filter_mvn_verify(input);
+        let out = filter_mvn_test(input);
         assert!(
             out.contains("[INFO] Tests run: 139, Failures: 0, Errors: 0, Skipped: 1"),
             "\n{out}"
@@ -2370,7 +2503,7 @@ mod tests {
         let marker = "/home/user/.local/share/gem/ruby/gems/bundler-2.2.22/lib/bundler/vendor/thor/lib/thor/error.rb:105:";
         assert_eq!(base.matches(marker).count(), 1, "fixture shape changed");
         let input = base.replacen(marker, &format!("{jul}{marker}"), 1);
-        let out = filter_mvn_verify(&input);
+        let out = filter_mvn_test(&input);
         assert!(!out.contains("traceId"), "\n{out}");
         assert!(
             out.contains("uninitialized constant DidYouMean::SPELL_CHECKERS (NameError)"),
@@ -2462,7 +2595,7 @@ mod tests {
     #[test]
     fn test_filter_verify_auth_counts() {
         let input = include_str!("../../../../tests/fixtures/mvn_verify_auth.txt");
-        let output = filter_mvn_verify(input);
+        let output = filter_mvn_test(input);
         assert!(
             output.contains("[INFO] Tests run: 688, Failures: 0, Errors: 0, Skipped: 8")
                 && output.contains("[INFO] Tests run: 262, Failures: 0, Errors: 0, Skipped: 1"),
@@ -2675,17 +2808,12 @@ mod tests {
             ),
         ];
         for (name, raw, reports) in runs {
-            let goal = if name.starts_with("mvn_verify") {
-                "verify"
-            } else {
-                "test"
-            };
             let mut out = String::from("== stdout alone ==\n");
-            out.push_str(&render_test_run(raw, goal, &RunContext::text_only()).text);
+            out.push_str(&render_test_run(raw, &RunContext::text_only()).text);
 
             let empty = tempfile::tempdir().expect("tempdir");
             out.push_str("\n\n== reports looked for, none found ==\n");
-            out.push_str(&golden_render(raw, goal, empty.path()));
+            out.push_str(&golden_render(raw, empty.path()));
 
             if !reports.is_empty() {
                 let root = tempfile::tempdir().expect("tempdir");
@@ -2695,7 +2823,7 @@ mod tests {
                     std::fs::write(dir.join(file), xml).expect("write report");
                 }
                 out.push_str("\n\n== this run's reports in scope ==\n");
-                out.push_str(&golden_render(raw, goal, root.path()));
+                out.push_str(&golden_render(raw, root.path()));
             }
             insta::with_settings!({ snapshot_suffix => *name }, {
                 insta::assert_snapshot!(out);
@@ -2703,7 +2831,7 @@ mod tests {
         }
     }
 
-    fn golden_render(raw: &str, goal: &str, root: &Path) -> String {
+    fn golden_render(raw: &str, root: &Path) -> String {
         let ctx = RunContext {
             app_packages: pkgs("com.example"),
             reports: Some(ReportLookup {
@@ -2711,13 +2839,36 @@ mod tests {
                 started_at: std::time::SystemTime::now() - std::time::Duration::from_secs(60),
             }),
         };
-        let enriched = render_test_run(raw, goal, &ctx);
+        let enriched = render_test_run(raw, &ctx);
         format!(
             "{}\n-- reference line: {}\n-- digest:\n{}",
             enriched.text,
             enriched.reference,
             enriched.digest.as_deref().unwrap_or("(none)")
         )
+    }
+
+    /// [`render_pass_inline`] on a stdout pass summary: the aggregate block
+    /// split at the failsafe marker of a dual render, the footer peeled off.
+    fn pass_inline(
+        summary: &str,
+        surefire: Option<&SurefireResult>,
+        failsafe: Option<&SurefireResult>,
+    ) -> (String, bool) {
+        let (head, footer) = match summary.strip_suffix("\n[INFO] BUILD SUCCESS") {
+            Some(head) => (head, true),
+            None => (summary, false),
+        };
+        match head.find("\n[INFO] --- failsafe") {
+            Some(idx) => render_pass_inline(
+                &head[..idx],
+                Some(&head[idx + 1..]),
+                footer,
+                surefire,
+                failsafe,
+            ),
+            None => render_pass_inline(head, None, footer, surefire, failsafe),
+        }
     }
 
     /// Class names a run announces, for `tmp_with_reports(n)`'s `Suite{i}Test`
@@ -2760,7 +2911,7 @@ mod tests {
     fn enrich_pass_small_run_inlines_classes_and_carries_digest() {
         let tmp = tmp_with_reports(2);
         let raw = surefire_stdout("surefire", &SUITES[..2], &[], [24, 0, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         // Inline breakdown is rendered in surefire's own line shape, not the
         // old compact "Suite0Test:" form.
         assert!(
@@ -2783,7 +2934,7 @@ mod tests {
         // final line (agents `tail` the output expecting the footer last).
         let tmp = tmp_with_reports(2);
         let raw = surefire_stdout("surefire", &SUITES[..2], &[], [24, 0, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             out.text
                 .contains("[INFO] Tests run: 5 -- in com.example.auth.user.Suite0Test"),
@@ -2803,7 +2954,7 @@ mod tests {
         let tmp = tmp_with_reports(6);
         let raw = surefire_stdout("surefire", &SUITES[..6], &[], [72, 0, 0, 0]);
         let text = "[INFO] Tests run: 72, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS";
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert_eq!(out.text, text);
         assert!(out.reference);
         let digest = out.digest.expect("digest for large run");
@@ -2824,7 +2975,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let raw = surefire_stdout("surefire", &SUITES[..2], &[], [42, 0, 0, 0]);
         let text = "[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS";
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert_eq!(out.text, text);
         assert_eq!(out.digest, None);
     }
@@ -2849,7 +3000,7 @@ mod tests {
             &[],
             [13, 0, 0, 8],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(out.digest.is_some());
         let digest = out.digest.unwrap();
         assert!(
@@ -2884,7 +3035,7 @@ mod tests {
             )],
             [1, 1, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert_eq!(
             out.text.matches("Wanted but not invoked:").count(),
             1,
@@ -2933,7 +3084,7 @@ mod tests {
             ],
             [2, 2, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         let text = &out.text;
         // The throw site still lands once per test, as part of the trace.
         assert_eq!(
@@ -3015,7 +3166,7 @@ mod tests {
             .map(|test| (test.as_str(), "expected: <409> but was: <200>"))
             .collect();
         let raw = surefire_stdout("surefire", &[], &failing, [8, 8, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path())).text;
+        let out = render_test_run(&raw, &run_in(tmp.path())).text;
 
         assert!(
             out.len() <= RENDER_BUDGET,
@@ -3079,7 +3230,7 @@ mod tests {
             ],
             [2, 2, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path())).text;
+        let out = render_test_run(&raw, &run_in(tmp.path())).text;
         assert!(out.contains("<<< FAILURE!"), "{out}");
         assert!(!out.contains("lines truncated)"), "{out}");
     }
@@ -3088,7 +3239,7 @@ mod tests {
     fn enrich_no_tests_with_no_reports_emits_red_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let raw = surefire_stdout("surefire", &[], &[], [0, 0, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             out.text.contains("No tests were executed"),
             "got: {}",
@@ -3104,7 +3255,7 @@ mod tests {
         // with no synthetic `mvn <goal>:` prose.
         let tmp = tempfile::tempdir().unwrap();
         let raw = surefire_stdout("surefire", &[], &[], [0, 0, 0, 0]);
-        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             out.text.contains("No tests were executed"),
             "zero-tests branch must fire for verify, got: {}",
@@ -3120,7 +3271,7 @@ mod tests {
     #[test]
     fn snapshot_verify_auth() {
         let input = include_str!("../../../../tests/fixtures/mvn_verify_auth.txt");
-        let output = filter_mvn_verify(input);
+        let output = filter_mvn_test(input);
         insta::assert_snapshot!(output);
     }
 
@@ -3184,7 +3335,7 @@ mod tests {
     #[test]
     fn text_filter_keeps_multiline_messages_up_to_the_first_frame() {
         let input = include_str!("../../../../tests/fixtures/mvn_test_archunit_assertj_raw.txt");
-        let output = filter_mvn_tests_with_goal(input, "test", &pkgs("com.example"));
+        let output = parse_test_run(input, &pkgs("com.example")).into_text();
         let listed = output
             .lines()
             .filter(|l| l.contains("Method <com.example.api."))
@@ -3235,7 +3386,7 @@ mod tests {
         // fallback kept `at org.junit.Assert.assertEquals(Assert.java:117)`
         // noise while XML output was clean.
         let input = include_str!("../../../../tests/fixtures/mvn_test_reactor_fail.txt");
-        let output = super::filter_mvn_tests_with_goal(input, "test", &pkgs("com.edeal.frontline"));
+        let output = parse_test_run(input, &pkgs("com.edeal.frontline")).into_text();
         assert!(
             !output.contains("org.junit.Assert.assertEquals"),
             "kept `org.junit.Assert` framework frame with app_packages known:\n{output}"
@@ -3248,8 +3399,7 @@ mod tests {
         // that today rely on certain frames surviving must keep working.
         let input = include_str!("../../../../tests/fixtures/mvn_test_reactor_fail.txt");
         let with_empty = filter_mvn_test(input); // app_packages = &[]
-        let with_pkgs =
-            super::filter_mvn_tests_with_goal(input, "test", &pkgs("com.edeal.frontline"));
+        let with_pkgs = parse_test_run(input, &pkgs("com.edeal.frontline")).into_text();
         // Empty-packages mode keeps frames the legacy whitelist doesn't cover.
         assert!(
             with_empty.contains("org.junit.Assert.assertEquals"),
@@ -3282,7 +3432,7 @@ mod tests {
     fn enrich_ignores_reports_of_classes_this_run_did_not_announce() {
         let tmp = project_with_passing_and_failing_reports();
         let raw = surefire_stdout("surefire", &["com.example.PassingTest"], &[], [1, 1, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             !out.text.contains("FailingTest"),
             "a concurrent build's failures leaked in:\n{}",
@@ -3296,7 +3446,7 @@ mod tests {
         // display name, not a class name, so no report file matches it.
         let tmp = project_with_passing_and_failing_reports();
         let raw = surefire_stdout("surefire", &["Checkout"], &[], [1, 1, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             out.text.contains("shouldHandleNull"),
             "reports lost to class scoping:\n{}",
@@ -3312,7 +3462,7 @@ mod tests {
         // failures to this run.
         let tmp = project_with_passing_and_failing_reports();
         let raw = surefire_stdout("surefire", &["com.example.CrashedTest"], &[], [1, 1, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             !out.text.contains("FailingTest"),
             "a concurrent build's failures leaked in:\n{}",
@@ -3344,10 +3494,10 @@ mod tests {
         );
         let scope = ReportScope::for_run(started, &raw);
         // Admitted by the class scope itself, not rescued by the
-        // matched-nothing fallback in `enrich_with_reports`.
+        // matched-nothing fallback in `read_reports`.
         let direct = surefire_reports::parse_dir(&reports_dir, Some(&scope), &[]).unwrap();
         assert_eq!((direct.files_read, direct.files_skipped_stale), (1, 0));
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(
             out.text.contains("com.example.BTest.fails <<< FAILURE!"),
             "\n{}",
@@ -3384,7 +3534,7 @@ mod tests {
             )],
             [2, 2, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
 
         // XML block present — shouldHandleNull only exists in the XML fixture,
         // not in the hand-written text block above, so its presence proves
@@ -3418,7 +3568,7 @@ mod tests {
             &[("com.example.LostTest.boom", "boom")],
             [1, 1, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
 
         assert!(
             out.text
@@ -3459,7 +3609,7 @@ mod tests {
             ],
             [4, 2, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
 
         assert!(out.text.contains("[ERROR] Failures:"));
         assert!(
@@ -3510,7 +3660,7 @@ mod tests {
             ],
             false,
         );
-        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(out.text.contains("[ERROR] Failures:"));
         assert!(out.text.contains("[ERROR] Integration failures:"));
         assert!(
@@ -3595,7 +3745,7 @@ mod tests {
             ],
             false,
         );
-        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
 
         // Failure details from module-a's surefire reports must surface.
         assert!(
@@ -3685,7 +3835,7 @@ mod tests {
             app_packages: pkgs("com.example.app"),
             ..run_in(tmp.path())
         };
-        let out = render_test_run(raw, "test", &ctx);
+        let out = render_test_run(raw, &ctx);
 
         // Failure details must surface from module1's report (not from cwd/target).
         assert!(
@@ -3733,7 +3883,7 @@ mod tests {
             )],
             [5, 1, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         // Should fall through to the no-reports hint — none of the skipped
         // dirs counted as a module.
         assert!(
@@ -3758,23 +3908,10 @@ mod tests {
             ],
             [5, 2, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert!(out.text.contains("no XML reports"));
         assert!(out.text.contains("under target/surefire-reports/"));
     }
-
-    // enrich_happy_path_with_10_passed_is_short_circuited deleted: it guarded
-    // against zero_tests matching via a substring of "0 passed" inside "10
-    // passed", but that check is now an exact-equality comparison against
-    // `"[WARNING] No tests were executed!"` (see zero_tests in
-    // enrich_with_reports) — the substring bug it regression-tested no
-    // longer exists. Repurposed with a native-format "no reports" input it
-    // would be byte-for-byte identical to
-    // enrich_clean_run_without_reports_passes_through /
-    // savings_happy_path_unchanged_by_enrichment (same passthrough branch,
-    // same assertions), and with reports present it would duplicate
-    // enrich_pass_small_run_inlines_classes_and_carries_digest /
-    // enrich_pass_large_run_defers_to_digest. No unique invariant survives.
 
     #[test]
     fn render_failure_block_collapses_context_cascades() {
@@ -4154,7 +4291,7 @@ mod tests {
             )],
             [1, 0, 1, 0],
         );
-        let out = render_test_run(&raw, "verify", &run_in(tmp.path())).text;
+        let out = render_test_run(&raw, &run_in(tmp.path())).text;
         assert_eq!(
             out.matches("PSQLException: The server requested SCRAM-based authentication")
                 .count(),
@@ -4508,7 +4645,7 @@ mod tests {
             ],
             [7, 2, 0, 0],
         );
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         insta::assert_snapshot!(out.text);
     }
 
@@ -4570,7 +4707,7 @@ mod tests {
             ],
             false,
         );
-        let out = render_test_run(&raw, "verify", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         insta::assert_snapshot!(out.text);
     }
 
@@ -4578,7 +4715,7 @@ mod tests {
     fn snapshot_red_flag_no_tests() {
         let tmp = tempfile::tempdir().unwrap();
         let raw = surefire_stdout("surefire", &[], &[], [0, 0, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         insta::assert_snapshot!(out.text);
     }
 
@@ -4593,7 +4730,7 @@ mod tests {
             "[INFO] Tests run: 859, Failures: 0, Errors: 0, Skipped: 4\n[INFO] BUILD SUCCESS";
         let tmp = tempfile::tempdir().unwrap();
         let raw = surefire_stdout("surefire", &SUITES[..2], &[], [859, 0, 0, 4]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         assert_eq!(out.text, text, "happy path must not allocate or append");
     }
 
@@ -4630,7 +4767,7 @@ mod tests {
         )
         .unwrap();
 
-        let enriched = render_test_run(&raw_log, "verify", &run_in(tmp.path()));
+        let enriched = render_test_run(&raw_log, &run_in(tmp.path()));
 
         // Sanity: the failsafe XML was actually parsed into the output this
         // time — the old test's old-format input never reached this code.
@@ -4829,7 +4966,7 @@ mod tests {
         sf.suites[0].module = Some("services".to_string());
 
         let digest =
-            super::render_classes_digest("test", Some(&sf), None, &super::PluginMarkers::default())
+            super::render_classes_digest(Some(&sf), None, &super::PluginMarkers::default())
                 .expect("suites present -> digest");
         insta::assert_snapshot!("pass_digest_snapshot", digest);
     }
@@ -4850,7 +4987,7 @@ mod tests {
         sf.summary.add(&entra.summary);
 
         let digest =
-            super::render_classes_digest("test", Some(&sf), None, &super::PluginMarkers::default())
+            super::render_classes_digest(Some(&sf), None, &super::PluginMarkers::default())
                 .expect("suites present -> digest");
         let header = digest.lines().next().expect("digest has a header line");
         let maven_re =
@@ -4890,7 +5027,7 @@ mod tests {
                 sf.suites.reverse();
                 sf.skipped_tests.reverse();
             }
-            super::render_classes_digest("test", Some(&sf), None, &super::PluginMarkers::default())
+            super::render_classes_digest(Some(&sf), None, &super::PluginMarkers::default())
                 .expect("suites -> digest")
         };
         assert_eq!(
@@ -4917,7 +5054,7 @@ mod tests {
         sf.summary.add(&entra.summary);
 
         let digest =
-            super::render_classes_digest("test", Some(&sf), None, &super::PluginMarkers::default())
+            super::render_classes_digest(Some(&sf), None, &super::PluginMarkers::default())
                 .expect("suites present -> digest");
         let class_re =
             regex::Regex::new(r"^\[INFO\] Tests run: \d+(?:, Skipped: \d+)? -- in ([\w.$]+)$")
@@ -4964,20 +5101,12 @@ mod tests {
         both.suites.extend(users.suites.clone());
         both.summary.add(&users.summary);
 
-        let before = super::render_classes_digest(
-            "test",
-            Some(&both),
-            None,
-            &super::PluginMarkers::default(),
-        )
-        .expect("digest");
-        let after = super::render_classes_digest(
-            "test",
-            Some(&entra),
-            None,
-            &super::PluginMarkers::default(),
-        )
-        .expect("digest");
+        let before =
+            super::render_classes_digest(Some(&both), None, &super::PluginMarkers::default())
+                .expect("digest");
+        let after =
+            super::render_classes_digest(Some(&entra), None, &super::PluginMarkers::default())
+                .expect("digest");
 
         let kept: Vec<&str> = after.lines().collect();
         let dropped: Vec<&str> = before.lines().filter(|l| !kept.contains(l)).collect();
@@ -4997,17 +5126,12 @@ mod tests {
     #[test]
     fn digest_none_without_suites() {
         assert_eq!(
-            super::render_classes_digest("test", None, None, &super::PluginMarkers::default()),
+            super::render_classes_digest(None, None, &super::PluginMarkers::default()),
             None
         );
         let empty = super::surefire_reports::SurefireResult::default();
         assert_eq!(
-            super::render_classes_digest(
-                "test",
-                Some(&empty),
-                None,
-                &super::PluginMarkers::default()
-            ),
+            super::render_classes_digest(Some(&empty), None, &super::PluginMarkers::default()),
             None
         );
     }
@@ -5021,7 +5145,7 @@ mod tests {
             "../../../../tests/fixtures/surefire_xml/TEST-com.example.auth.user.UsersTest.xml"
         ));
         let text = "[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS";
-        let (out, needs_ref) = super::render_pass_inline(text, Some(&sf), None);
+        let (out, needs_ref) = pass_inline(text, Some(&sf), None);
         assert!(
             out.starts_with("[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0\n"),
             "got: {out}"
@@ -5066,7 +5190,7 @@ mod tests {
             sf.summary.add(&base.summary);
         }
         let text = "[INFO] Tests run: 72, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS";
-        let (out, needs_ref) = super::render_pass_inline(text, Some(&sf), None);
+        let (out, needs_ref) = pass_inline(text, Some(&sf), None);
         assert_eq!(
             out, text,
             "no inline list for >5 classes; footer must stay last line unchanged"
@@ -5101,7 +5225,7 @@ mod tests {
         sf.skipped_tests = base.skipped_tests[..2].to_vec();
 
         let text = "[INFO] Tests run: 56, Failures: 0, Errors: 0, Skipped: 2\n[INFO] BUILD SUCCESS";
-        let (out, needs_ref) = super::render_pass_inline(text, Some(&sf), None);
+        let (out, needs_ref) = pass_inline(text, Some(&sf), None);
 
         let class = &base.suites[0].class_name;
         let line = format!("[INFO] Tests run: 8, Skipped: 2 -- in {class}");
@@ -5135,7 +5259,7 @@ mod tests {
         sf.suites.push(only);
         sf.skipped_tests = base.skipped_tests[..2].to_vec();
 
-        let (out, _) = super::render_pass_inline(
+        let (out, _) = pass_inline(
             "[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 2\n[INFO] BUILD SUCCESS",
             Some(&sf),
             None,
@@ -5160,7 +5284,7 @@ mod tests {
         ));
         // 8 skipped > MAX_INLINE_SKIPPED: names go to the digest only.
         let (out, needs_ref) =
-            super::render_pass_inline("mvn test: 5 passed, 8 skipped (2.0 s)", Some(&sf), None);
+            pass_inline("mvn test: 5 passed, 8 skipped (2.0 s)", Some(&sf), None);
         assert!(
             needs_ref,
             "skipped names beyond inline cap require the digest reference"
@@ -5208,7 +5332,7 @@ mod tests {
     fn breakdown_uses_surefire_line_shape() {
         let tmp = tmp_with_reports(2);
         let raw = surefire_stdout("surefire", &SUITES[..2], &[], [24, 0, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         // tmp_with_reports(2) clones the real UsersTest fixture (5 tests,
         // FQCN com.example.auth.user.UsersTest) under Suite{i}Test names —
         // the brief's illustrative "12"/"com.example.Suite0Test" don't match
@@ -5236,6 +5360,7 @@ mod tests {
     #[test]
     fn enriched_failures_header_is_native() {
         let out = super::render_enriched(
+            "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
             "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
             Some(&sf_result_with_two_failures()),
             None,
@@ -5275,6 +5400,7 @@ mod tests {
         };
         let out = super::render_enriched(
             "[ERROR] Tests run: 2, Failures: 0, Errors: 2, Skipped: 0\n[INFO] BUILD FAILURE",
+            "[ERROR] Tests run: 2, Failures: 0, Errors: 2, Skipped: 0\n[INFO] BUILD FAILURE",
             Some(&sf),
             None,
         );
@@ -5290,6 +5416,7 @@ mod tests {
     fn enriched_no_stale_ecj_hint_without_the_marker() {
         let out = super::render_enriched(
             "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
+            "[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0\n[INFO] BUILD FAILURE",
             Some(&sf_result_with_two_failures()),
             None,
         );
@@ -5303,7 +5430,7 @@ mod tests {
     fn digest_reference_uses_tee_hint_style() {
         let tmp = tmp_with_reports(8); // > MAX_INLINE_CLASSES -> reference line
         let raw = surefire_stdout("surefire", &SUITES, &[], [96, 0, 0, 0]);
-        let out = render_test_run(&raw, "test", &run_in(tmp.path()));
+        let out = render_test_run(&raw, &run_in(tmp.path()));
         let text = super::finalize_enriched(out, "mvn_test");
         assert!(
             text.contains("[full per-class report:"),
@@ -5326,7 +5453,7 @@ mod tests {
     #[test]
     fn verify_keeps_surefire_and_failsafe_totals_apart() {
         let input = include_str!("../../../../tests/fixtures/mvn_verify_auth.txt");
-        let output = filter_mvn_verify(input);
+        let output = filter_mvn_test(input);
         let expected = "[INFO] --- surefire:3.5.5:test (default-test) @ app ---\n\
 [INFO] Tests run: 688, Failures: 0, Errors: 0, Skipped: 8\n\
 [INFO] --- failsafe:3.5.5:integration-test (default) @ app ---\n\
@@ -5361,7 +5488,7 @@ mod tests {
 [INFO] --- failsafe:3.5.5:integration-test (default) @ app ---\n\
 [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n\
 [INFO] BUILD SUCCESS";
-        let (out, needs_ref) = super::render_pass_inline(text, Some(&sf), Some(&fs));
+        let (out, needs_ref) = pass_inline(text, Some(&sf), Some(&fs));
         assert!(!needs_ref);
         let lines: Vec<&str> = out.lines().collect();
         let pos = |needle: &str| {
@@ -5390,8 +5517,7 @@ mod tests {
                 "[INFO] --- failsafe:3.5.5:integration-test (default) @ app ---".to_string(),
             ),
         };
-        let digest =
-            super::render_classes_digest("verify", Some(&sf), Some(&fs), &markers).expect("digest");
+        let digest = super::render_classes_digest(Some(&sf), Some(&fs), &markers).expect("digest");
         let lines: Vec<&str> = digest.lines().collect();
         assert_eq!(
             lines[0],
@@ -5430,13 +5556,9 @@ mod tests {
         let fs = parsed_fixture(include_str!(
             "../../../../tests/fixtures/java/failsafe-reports/TEST-com.example.DbIntegrationIT.xml"
         ));
-        let digest = super::render_classes_digest(
-            "verify",
-            Some(&sf),
-            Some(&fs),
-            &super::PluginMarkers::default(),
-        )
-        .expect("digest");
+        let digest =
+            super::render_classes_digest(Some(&sf), Some(&fs), &super::PluginMarkers::default())
+                .expect("digest");
         assert!(
             digest.starts_with("[ERROR] Tests run: 7, Failures: 0, Errors: 1"),
             "{digest}"

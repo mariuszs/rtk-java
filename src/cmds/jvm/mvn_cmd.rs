@@ -333,9 +333,7 @@ fn run_tests_like(
         cmd,
         &tool_name,
         &display_args(args),
-        move |raw: &str| {
-            finalize_enriched(render_test_run(raw, goal_str, &ctx), &tee_label_for_filter)
-        },
+        move |raw: &str| finalize_enriched(render_test_run(raw, &ctx), &tee_label_for_filter),
         runner::RunOptions::with_tee(&tee_label),
     )
 }
@@ -716,7 +714,9 @@ fn split_segments(raw: &str) -> Vec<Segment> {
 #[derive(Default)]
 struct MultiParts {
     compile: String,
-    tests: String, // surefire + failsafe combined (enriched later in run_multi_goal)
+    tests: String, // surefire + failsafe combined, stdout render
+    /// The parsed test segments, for run_multi_goal to enrich from XML.
+    tests_run: Option<TestFilterResult>,
     checkstyle: String,
     build: String, // [INFO] BUILD SUCCESS/FAILURE (+ Reactor Summary on failure); no Total time
     stray_errors: Vec<String>, // [ERROR] lines from dropped/Other segments
@@ -877,7 +877,6 @@ fn filter_segments(raw: &str, app_packages: &[String]) -> MultiParts {
 
     let mut compile_buf = String::new();
     let mut test_buf = String::new();
-    let mut has_failsafe = false;
     let mut checkstyle_buf = String::new();
 
     for seg in &segments {
@@ -894,7 +893,6 @@ fn filter_segments(raw: &str, app_packages: &[String]) -> MultiParts {
                 test_buf.push_str(&seg.marker);
                 test_buf.push('\n');
                 test_buf.push_str(&seg.body);
-                has_failsafe = true;
             }
             SegmentKind::Checkstyle => checkstyle_buf.push_str(&seg.body),
             SegmentKind::Clean | SegmentKind::Preamble => {} // dropped as noise
@@ -925,8 +923,9 @@ fn filter_segments(raw: &str, app_packages: &[String]) -> MultiParts {
         parts.compile = filter_mvn_compile(&compile_buf);
     }
     if !test_buf.trim().is_empty() {
-        let goal = if has_failsafe { "verify" } else { "test" };
-        parts.tests = filter_mvn_tests_with_goal(&test_buf, goal, app_packages);
+        let tests_run = parse_test_run(&test_buf, app_packages);
+        parts.tests = tests_run.text();
+        parts.tests_run = Some(tests_run);
     }
     if !checkstyle_buf.trim().is_empty() {
         parts.checkstyle = filter_mvn_checkstyle(&checkstyle_buf);
@@ -1022,7 +1021,7 @@ fn footer_error_already_rendered(err: &str, rendered: &str) -> bool {
 
 /// Assemble the final multi-goal report from already-filtered (and possibly
 /// enriched) parts, in canonical order.
-fn compose_multi(parts: &MultiParts, _goals_header: &str) -> String {
+fn compose_multi(parts: &MultiParts) -> String {
     let mut out = String::new();
     for piece in [&parts.compile, &parts.tests, &parts.checkstyle] {
         if piece.trim().is_empty() {
@@ -1120,7 +1119,7 @@ fn filter_mvn_multi(raw: &str, app_packages: &[String]) -> String {
         return raw.to_string();
     }
     let parts = filter_segments(raw, app_packages);
-    compose_multi(&parts, "")
+    compose_multi(&parts)
 }
 
 /// Remove `-q` / `--quiet` so RTK receives full output and does the
@@ -1150,7 +1149,6 @@ fn without_indices(args: &[String], drop: &HashSet<usize>) -> Vec<String> {
 /// tee behave like every other goal.
 fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32> {
     let goals = parse_goals(args);
-    let header = goals.join(" ");
     let run_args = strip_quiet_flags(args);
 
     let mut cmd = mvn_command(binary);
@@ -1162,14 +1160,6 @@ fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32
     }
 
     let ctx = RunContext::for_run(binary, chain_runs_tests(&goals));
-    let test_goal = if goals
-        .iter()
-        .any(|g| g == "verify" || g == "integration-test")
-    {
-        "verify"
-    } else {
-        "test"
-    };
 
     let (tool_name, tee_label) = mvn_labels(binary, "multi", "multi");
     let tee_label_for_filter = tee_label.clone();
@@ -1182,12 +1172,13 @@ fn run_multi_goal(binary: MvnBinary, args: &[String], verbose: u8) -> Result<i32
                 return raw.to_string();
             }
             let mut parts = filter_segments(raw, &ctx.app_packages);
-            if !parts.tests.trim().is_empty() {
-                let filtered = std::mem::take(&mut parts.tests);
-                let enriched = enrich_test_text(filtered, raw, test_goal, &ctx);
+            if let Some(tests_run) = parts.tests_run.take()
+                && !parts.tests.trim().is_empty()
+            {
+                let enriched = enrich_test_run(tests_run, raw, &ctx);
                 parts.tests = finalize_enriched(enriched, &tee_label_for_filter);
             }
-            compose_multi(&parts, &header)
+            compose_multi(&parts)
         },
         runner::RunOptions::with_tee(&tee_label),
     )
@@ -3649,7 +3640,7 @@ mod tests {
         );
         for (goal, rendered) in [
             ("test", filter_mvn_test(input)),
-            ("verify", filter_mvn_verify(input)),
+            ("verify", filter_mvn_test(input)),
         ] {
             assert!(
                 rendered.contains("[24,31] found raw type: java.util.List"),
@@ -5867,12 +5858,12 @@ mod truncation_audit {
         } else if name.starts_with("mvn_multi_") {
             ("multi-goal", filter_mvn_multi(raw, &[]))
         } else if name.starts_with("mvn_verify_") {
-            ("verify", filter_mvn_tests_with_goal(raw, "verify", &[]))
+            ("verify", parse_test_run(raw, &[]).into_text())
         } else if name.starts_with("mvn_test_") || name.starts_with("mvn4_test_") {
-            ("test", filter_mvn_tests_with_goal(raw, "test", &[]))
+            ("test", parse_test_run(raw, &[]).into_text())
         } else if name.starts_with("mvn_") {
             // edge cases: no_pom, locale, quiet_fail, unknown_phase, ...
-            ("misc", filter_mvn_tests_with_goal(raw, "test", &[]))
+            ("misc", parse_test_run(raw, &[]).into_text())
         } else {
             return None;
         };
