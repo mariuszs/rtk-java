@@ -38,6 +38,7 @@ When a hook sends `cargo fmt --all && cargo test 2>&1 | tail -20`:
 - `cat` with flags other than `-n` → skip (different semantics than `rtk read`)
 - `cat`/`head`/`tail` with `>` or `>>` → skip (write operation, not a read)
 - Command in `hooks.exclude_commands` config → skip
+- `hooks.only_commands` set and the filter the segment would land on is not listed → skip (`only_commands.rs`)
 
 **Result**: `rtk cargo fmt --all && rtk cargo test 2>&1 | tail -20`. Bash handles the `&&` and `|` at execution time — each `rtk` invocation is a separate process.
 

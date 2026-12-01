@@ -122,6 +122,15 @@ pub struct HooksConfig {
     #[serde(default)]
     pub exclude_commands: Vec<String>,
 
+    /// Fork keep: the only filters the hook may auto-rewrite to, by rtk
+    /// command name (e.g. `["mvn", "mvnd"]` for `rtk mvn` / `rtk mvnd`).
+    /// Empty — the default — means no allowlist. `exclude_commands` still
+    /// applies to what is listed. Unlike a long `exclude_commands`, a filter
+    /// added by a later release stays off until it is named here. See
+    /// `discover::only_commands` for the matching rule and why it exists.
+    #[serde(default)]
+    pub only_commands: Vec<String>,
+
     /// Wrapper prefixes that should be transparently stripped before routing
     /// to a filter, then re-prepended on the rewrite. For example, with
     /// `transparent_prefixes = ["docker exec mycontainer"]`, the command
@@ -284,9 +293,20 @@ pub fn limits() -> LimitsConfig {
 pub fn hook_rewrite_params() -> (Vec<String>, Vec<String>) {
     let c = cached_config();
     (
-        c.hooks.exclude_commands.clone(),
+        c.hooks.rewrite_exclusions(),
         c.hooks.transparent_prefixes.clone(),
     )
+}
+
+impl HooksConfig {
+    /// The exclude list every rewrite entry point takes: `exclude_commands`,
+    /// plus `only_commands` as the one reserved entry the registry reads back
+    /// (fork keep — see `discover::only_commands`).
+    fn rewrite_exclusions(&self) -> Vec<String> {
+        let mut excluded = self.exclude_commands.clone();
+        excluded.extend(crate::discover::only_commands::entry(&self.only_commands));
+        excluded
+    }
 }
 
 /// Process-wide cached `Config::load()` result, populated on first use.
@@ -563,6 +583,35 @@ exclude_commands = ["curl", "gh"]
 "#;
         let config: Config = toml::from_str(toml).expect("valid toml");
         assert_eq!(config.hooks.exclude_commands, vec!["curl", "gh"]);
+    }
+
+    #[test]
+    fn only_commands_reaches_the_rewrite_as_an_allowlist() {
+        let toml = r#"
+[hooks]
+exclude_commands = ["git"]
+only_commands = ["mvn", "mvnd"]
+"#;
+        let config: Config = toml::from_str(toml).expect("valid toml");
+        assert_eq!(config.hooks.only_commands, vec!["mvn", "mvnd"]);
+
+        let excluded = config.hooks.rewrite_exclusions();
+        let rewrite = |cmd| crate::discover::registry::rewrite_command(cmd, &excluded, &[]);
+        assert_eq!(rewrite("./mvnw test"), Some("rtk mvn test".into()));
+        assert_eq!(rewrite("mvnd verify"), Some("rtk mvnd verify".into()));
+        assert_eq!(rewrite("ls -la"), None);
+        assert_eq!(rewrite("git status"), None);
+    }
+
+    #[test]
+    fn without_only_commands_the_exclude_list_is_unchanged() {
+        let toml = r#"
+[hooks]
+exclude_commands = ["curl"]
+"#;
+        let config: Config = toml::from_str(toml).expect("valid toml");
+        assert!(config.hooks.only_commands.is_empty());
+        assert_eq!(config.hooks.rewrite_exclusions(), vec!["curl"]);
     }
 
     #[test]

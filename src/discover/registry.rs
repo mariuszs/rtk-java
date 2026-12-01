@@ -1902,6 +1902,11 @@ pub(crate) enum ExcludePattern {
     WorktreeGuard {
         in_loop: bool,
     },
+    /// Fork keep: `[hooks] only_commands`, the filters the hook may rewrite
+    /// to. Never matches a command by spelling — the leaves of
+    /// `rewrite_segment_inner` ask `only_commands` whether the filter they are
+    /// about to emit is listed. See that module for the measurements.
+    Only(Vec<String>),
 }
 
 pub(crate) fn compile_exclude_patterns(patterns: &[String]) -> Vec<ExcludePattern> {
@@ -1909,6 +1914,10 @@ pub(crate) fn compile_exclude_patterns(patterns: &[String]) -> Vec<ExcludePatter
         .iter()
         .filter_map(|pattern| {
             let trimmed = pattern.trim();
+            // Fork keep: the allowlist travels in the exclude list (`only_commands`).
+            if let Some(only) = super::only_commands::parse_entry(trimmed) {
+                return Some(only);
+            }
             if trimmed.is_empty() || trimmed == "^" {
                 eprintln!(
                     "rtk: warning: ignoring trivial exclude_commands pattern '{}'",
@@ -2026,6 +2035,7 @@ fn is_excluded(cmd: &str, excluded: &[ExcludePattern]) -> bool {
         ExcludePattern::WorktreeGuard { in_loop } => {
             crate::hooks::worktree_guard::keep_plain(cmd, *in_loop)
         }
+        ExcludePattern::Only(_) => false,
     })
 }
 
@@ -2277,6 +2287,11 @@ fn rewrite_segment_inner(
         if is_excluded(cmd_part, excluded) {
             return None;
         }
+        // Fork keep: `only_commands` — this branch emits `rtk read`.
+        let tool = cmd_part.split_whitespace().next().unwrap_or_default();
+        if !super::only_commands::allows_any(excluded, &["read", tool]) {
+            return None;
+        }
         return rewrite_line_range(cmd_part).map(|r| join_redirect_suffix(&r, redirect_suffix));
     }
 
@@ -2319,6 +2334,10 @@ fn rewrite_segment_inner(
             if crate::core::toml_filter::is_rtk_reserved_command(base) {
                 return None;
             }
+            // Fork keep: `only_commands` — a TOML filter is named by its command.
+            if !super::only_commands::allows_any(excluded, &[base]) {
+                return None;
+            }
             if crate::core::toml_filter::command_matches_filter(&normalized) {
                 return Some(format!("rtk {}{}", cmd_part, redirect_suffix));
             }
@@ -2329,6 +2348,11 @@ fn rewrite_segment_inner(
 
     // Find the matching rule (rtk_cmd values are unique across all rules)
     let rule = RULES.iter().find(|r| r.rtk_cmd == rtk_equivalent)?;
+    // Fork keep: `only_commands` — decided on the filter the segment lands on,
+    // so every spelling and every pipeline position gets the same answer.
+    if !super::only_commands::allows_rule(excluded, rule) {
+        return None;
+    }
     if context == RewriteContext::PipelineFinal
         && (!rule.pipeline_safety.final_safe() || !pipeline_command_is_safe(rule.rtk_cmd, cmd_part))
     {

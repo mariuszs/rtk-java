@@ -2,6 +2,7 @@
 
 pub mod fish_script;
 pub mod lexer;
+pub(crate) mod only_commands;
 pub mod provider;
 pub mod registry;
 mod report;

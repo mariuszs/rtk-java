@@ -56,6 +56,7 @@ enabled = false             # opt-in anonymous daily ping (off by default) — s
 
 [hooks]
 exclude_commands = []       # commands to never auto-rewrite
+only_commands = []          # when set, the only filters the hook auto-rewrites to
 suppress_hook_warning = false # suppress the missing-hook warning only
 wrap_fish_scripts = false   # opt in to handing a fish script back as `rtk run --shell fish -c '…'`
 
@@ -151,6 +152,23 @@ exclude_commands = ["git rebase", "git cherry-pick", "docker exec"]
 Patterns match against the full command after stripping env prefixes (`VAR=val`), so `"psql"` excludes both `psql -h localhost` and `PGPASSWORD=x psql -h localhost`.
 
 Subcommand patterns work too: `"git push"` excludes `git push origin main` but not `git status`.
+
+### Rewriting only the filters you name
+
+`exclude_commands` lists what to leave alone. `only_commands` turns that around: once it names
+anything, the hook rewrites to those filters and to nothing else, so a filter a later release adds
+stays off until you list it.
+
+```toml
+[hooks]
+only_commands = ["mvn", "mvnd"]
+```
+
+An entry is an rtk filter name — `"mvn"` for `rtk mvn` — and covers every spelling the hook
+rewrites to it (`./mvnw test`, `timeout 20m mvn verify`). `head` and `tail` rewrite to `rtk read`,
+so list `"read"` to keep them. Both keys apply together: a listed filter is still skipped for a
+command `exclude_commands` matches. An empty list means no allowlist. A command already written as
+`rtk …` is not affected, and neither are pipeline rules.
 
 An entry names a tool RTK has a filter for, and covers the wrapper, interpreter and path spellings
 of it. Before matching, RTK peels those off the command and matches what is left, so
