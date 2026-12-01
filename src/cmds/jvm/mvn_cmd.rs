@@ -9,7 +9,7 @@ use crate::cmds::jvm::surefire_reports::{
 };
 use crate::cmds::jvm::{jvm_warnings, stack_trace};
 use crate::core::arg_tokenizer::{
-    Dialect, Token, TokenKind, ValueSpec, before_dashdash, tokenize_grammar,
+    Dialect, Flag, Grammar, Token, TokenKind, ValueSpec, before_dashdash, tokenize_grammar,
 };
 use crate::core::runner;
 use crate::core::shell::display_args;
@@ -475,49 +475,34 @@ const MAVEN_PHASES: &[&str] = &[
     "site-deploy",
 ];
 
-/// Maven reads its options with Apache commons-cli: `-pl`, `-am`, `-rf` are
-/// whole option names, never short-option clusters.
-const MVN_DIALECT: Dialect = Dialect::CommonsCli;
-
-/// Maven options whose value may be the FOLLOWING argument, so that argument
-/// is never read as a goal (`-pl core`, `-rf :module`, `-T 1C`).
-fn mvn_takes_value(_kind: TokenKind, name: &str) -> Option<ValueSpec> {
-    matches!(
-        name,
-        "b" | "builder"
-            | "color"
-            | "D"
-            | "define"
-            | "emp"
-            | "encrypt-master-password"
-            | "ep"
-            | "encrypt-password"
-            | "f"
-            | "file"
-            | "gs"
-            | "global-settings"
-            | "gt"
-            | "global-toolchains"
-            | "l"
-            | "log-file"
-            | "P"
-            | "activate-profiles"
-            | "pl"
-            | "projects"
-            | "rf"
-            | "resume-from"
-            | "s"
-            | "settings"
-            | "t"
-            | "toolchains"
-            | "T"
-            | "threads"
-    )
-    .then(ValueSpec::value)
-}
+/// Maven's grammar. Its CLI is Apache commons-cli, whose short options are whole
+/// multi-character words (`-pl`, `-gs`, `-amd`) that never cluster, so each option is one
+/// atomic flag under both its names. The value-taking ones are those `mvn --help` (3.9.16)
+/// declares `<arg>`: their value may be the FOLLOWING argument, so that argument is never
+/// read as a goal (`-pl core`, `-rf :module`, `-T 1C`).
+const MVN_GRAMMAR: Grammar = Grammar::new(
+    Dialect::CommonsCli,
+    &[&[
+        Flag::atomic(&["P", "activate-profiles"]).takes(ValueSpec::value()),
+        Flag::atomic(&["b", "builder"]).takes(ValueSpec::value()),
+        Flag::atomic(&["color"]).takes(ValueSpec::value()),
+        Flag::atomic(&["D", "define"]).takes(ValueSpec::value()),
+        Flag::atomic(&["emp", "encrypt-master-password"]).takes(ValueSpec::value()),
+        Flag::atomic(&["ep", "encrypt-password"]).takes(ValueSpec::value()),
+        Flag::atomic(&["f", "file"]).takes(ValueSpec::value()),
+        Flag::atomic(&["gs", "global-settings"]).takes(ValueSpec::value()),
+        Flag::atomic(&["gt", "global-toolchains"]).takes(ValueSpec::value()),
+        Flag::atomic(&["l", "log-file"]).takes(ValueSpec::value()),
+        Flag::atomic(&["pl", "projects"]).takes(ValueSpec::value()),
+        Flag::atomic(&["rf", "resume-from"]).takes(ValueSpec::value()),
+        Flag::atomic(&["s", "settings"]).takes(ValueSpec::value()),
+        Flag::atomic(&["T", "threads"]).takes(ValueSpec::value()),
+        Flag::atomic(&["t", "toolchains"]).takes(ValueSpec::value()),
+    ]],
+);
 
 fn mvn_tokens(args: &[String]) -> Vec<Token<'_>> {
-    tokenize_grammar(args, &mvn_takes_value, MVN_DIALECT)
+    tokenize_grammar(args, &MVN_GRAMMAR)
 }
 
 /// Extract the goal/phase tokens (in order) from a raw mvn arg vector.
@@ -2934,10 +2919,53 @@ fn filter_mvn_dep_list(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::arg_tokenizer::assert_takes_value_table;
     use crate::core::utils::count_tokens;
 
     pub(super) fn pkgs(s: &str) -> Vec<String> {
         vec![s.to_string()]
+    }
+
+    #[test]
+    fn test_mvn_grammar_matches_its_table() {
+        assert_takes_value_table(
+            &MVN_GRAMMAR,
+            &[(
+                TokenKind::Long,
+                &[
+                    "activate-profiles",
+                    "b",
+                    "builder",
+                    "color",
+                    "D",
+                    "define",
+                    "emp",
+                    "encrypt-master-password",
+                    "encrypt-password",
+                    "ep",
+                    "f",
+                    "file",
+                    "global-settings",
+                    "global-toolchains",
+                    "gs",
+                    "gt",
+                    "l",
+                    "log-file",
+                    "P",
+                    "pl",
+                    "projects",
+                    "resume-from",
+                    "rf",
+                    "s",
+                    "settings",
+                    "T",
+                    "t",
+                    "threads",
+                    "toolchains",
+                ],
+                Some(ValueSpec::value()),
+            )],
+        );
     }
 
     #[test]

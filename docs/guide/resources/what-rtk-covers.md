@@ -144,6 +144,7 @@ listing into `head`, `tail`, or `cat`.
 | `psql` | Query results without decoration |
 | `helm list` | Release name, namespace, status, and chart columns |
 | `terraform plan` | Planned changes summary, resource diffs condensed |
+| `nix search` | One line per package; first 20 shown, the rest counted (a lower bound when nix fails or the output nears 10 MiB) with a recall hint; stderr forwarded (whole on failure or when short); a search with `--json`, `-v`/`--verbose`, `--debug`, `--debugger`, `--log-format` or `--trace-function-calls`, and other `nix` commands, pass through |
 
 <!-- Fork keep: no `curl` row. The fork has no curl rewrite rule (0.0% over 911
      real runs, see src/discover/rules.rs); `rtk curl` works only when invoked
@@ -173,7 +174,7 @@ rtk bypass cargo run      # runs cargo run, tracks usage, no filtering
 To check whether any command will be rewritten before running it:
 
 ```bash
-rtk rewrite "<command>"   # prints the rewritten command, or exits 1 if left alone
+rtk rewrite -- "<command>"   # prints the rewritten command, or exits 1 if left alone
 ```
 
 To check which commands were missed opportunities: `rtk discover`.
