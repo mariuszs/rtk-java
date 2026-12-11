@@ -14,6 +14,21 @@ const MAX_HEADER_LENGTH: usize = 200;
 /// See `truncate_root_header`.
 const MAX_ROOT_HEADER_LENGTH: usize = 600;
 const DEFAULT_ROOT_CAUSE_APP_FRAMES: usize = 10;
+/// The frames kept from the top of the stack of a thread that was stopped while
+/// it waited, whoever's they are: they say what it waited for, which is all
+/// there is to learn from a timeout. Collapsed with the framework frames, a
+/// stalled HTTP call read `... 24 framework frames omitted` above the line of
+/// the test, and the log was searched for `NioSocketImpl` to tell a read from a
+/// connect (2026-12-11, rustven). Four, since the first two are often the
+/// parking itself (`Unsafe.park`, `LockSupport.park`; `Net.poll`,
+/// `NioSocketImpl.park`).
+const STOPPED_THREAD_FRAMES: usize = 4;
+/// The longest run of frames looked for as one that repeats: a recursion that goes round through that
+/// many methods.
+const LONGEST_REPEAT: usize = 16;
+/// How many times in a row frames have to come for the repeats to be counted instead of shown. Two is
+/// a method that calls itself once, which says something.
+const FEWEST_REPEATS: usize = 3;
 
 #[derive(Debug, PartialEq)]
 struct Segment {
@@ -25,53 +40,66 @@ struct Segment {
 ///
 /// The first non-empty line becomes the header of segment 0. Each subsequent
 /// line starting with the literal `"Caused by:"` (no leading whitespace) closes
-/// the current segment and opens a new one. All other lines append to the
-/// current segment's frames.
+/// the current segment and opens a new one. The other lines are the segment's
+/// own: its message, then its frames ([`segment`] tells where one ends).
 ///
 /// Indented `"\tCaused by:"` inside Suppressed blocks stays as a frame and
 /// does NOT split segments — `is_structural_line` preserves it during frame
 /// collapsing.
 fn parse_segments(trace: &str) -> Vec<Segment> {
-    let trace = trace.trim();
-    if trace.is_empty() {
-        return Vec::new();
-    }
-
-    let mut segments = Vec::new();
-    let mut current_header: Option<String> = None;
-    let mut current_frames: Vec<String> = Vec::new();
-
-    for line in trace.lines() {
-        match current_header.as_mut() {
-            None => current_header = Some(line.to_string()),
-            Some(_) if line.starts_with("Caused by:") => {
-                if let Some(header) = current_header.take() {
-                    segments.push(Segment {
-                        header: without_trailing_blank_lines(header),
-                        frames: std::mem::take(&mut current_frames),
-                    });
-                }
-                current_header = Some(line.to_string());
-            }
-            // A message runs on until the first frame: ArchUnit lists its
-            // violations there, AssertJ its expected/actual. Counting those
-            // lines as frames folded them into `... N framework frames omitted`.
-            Some(header) if current_frames.is_empty() && !is_frame_like(line) => {
-                header.push('\n');
-                header.push_str(line);
-            }
-            Some(_) => current_frames.push(line.to_string()),
+    let mut segments: Vec<Vec<&str>> = Vec::new();
+    for line in trace.trim().lines() {
+        match segments.last_mut() {
+            Some(lines) if !line.starts_with("Caused by:") => lines.push(line),
+            _ => segments.push(vec![line]),
         }
     }
+    segments.iter().map(|lines| segment(lines)).collect()
+}
 
-    if let Some(header) = current_header {
-        segments.push(Segment {
-            header: without_trailing_blank_lines(header),
-            frames: current_frames,
-        });
+/// A segment from its lines: the header with the message under it, and the
+/// frames.
+///
+/// A message runs on until the frames: ArchUnit lists its violations there,
+/// AssertJ its expected/actual. Counting those lines as frames folded them
+/// into `... N framework frames omitted`. It does not end at the first line
+/// shaped like a frame either, since a message has such lines of its own:
+/// AssertJ's soft assertions close each failure with `at Test.method(Test.java:85)`
+/// and print a throwable among the elements of a collection with its stack
+/// trace. Ending the message there dropped the failures after the first, and
+/// what the collection was expected to be (2026-12-11, rustven). The frames are
+/// the lines shaped like one that close the segment, and those from a
+/// `Suppressed:` on. Among them a frame is indented, as `printStackTrace`
+/// writes it: one at the start of a line, above indented ones, is the
+/// message's.
+fn segment(lines: &[&str]) -> Segment {
+    let (first, rest) = lines.split_first().expect("a segment has its header line");
+    let indented = |line: &str| line.starts_with(char::is_whitespace);
+    let any_indented = rest.iter().any(|l| indented(l) && is_frame_like(l));
+    let frame = |line: &str| is_frame_like(line) && (indented(line) || !any_indented);
+    let nested = rest
+        .iter()
+        .position(|l| is_structural_line(l))
+        .unwrap_or(rest.len());
+    let message = rest[..nested]
+        .iter()
+        .rposition(|l| !l.trim().is_empty() && !frame(l))
+        .map_or(0, |last| last + 1);
+    let mut header = first.to_string();
+    for line in &rest[..message] {
+        header.push('\n');
+        header.push_str(line);
     }
-
-    segments
+    // Blank lines between the message and the frames are neither.
+    let frames = rest[message..]
+        .iter()
+        .skip_while(|l| l.trim().is_empty())
+        .map(|l| l.to_string())
+        .collect();
+    Segment {
+        header: without_trailing_blank_lines(header),
+        frames,
+    }
 }
 
 /// Drop the blank lines a message ends with (AssertJ's does) — but not the
@@ -311,7 +339,7 @@ pub(crate) fn is_app_target(after_at: &str, app_packages: &[String]) -> bool {
 /// A hidden class's own slash (`Foo$$Lambda/0x…`, Java 8's
 /// `Foo$$Lambda$12/1234`) is part of the class name, not a segment: the text
 /// before it has a `$`, the text after it a digit.
-fn without_module_prefix(after_at: &str) -> &str {
+pub(crate) fn without_module_prefix(after_at: &str) -> &str {
     let mut rest = after_at;
     for _ in 0..2 {
         let Some((segment, tail)) = rest.split_once('/') else {
@@ -345,6 +373,63 @@ fn is_structural_line(line: &str) -> bool {
     false
 }
 
+/// Frames that come again and again, one run after another: `frames` of them, the first run ending at
+/// the frame `last`, and `times` more runs after it, up to the frame `end`.
+struct Repeat {
+    frames: usize,
+    times: usize,
+    last: usize,
+    end: usize,
+}
+
+/// The runs of frames that repeat without a break, as the frames of a recursion that never ends do: a
+/// `StackOverflowError` is 1024 frames of one method, or of the few it goes round through, and all the
+/// lines of a stack trace went on the same one (2026-12-11, rustven). The shortest run that repeats is
+/// taken, from the first frame it starts at.
+fn repeats(frames: &[String]) -> Vec<Repeat> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    while start < frames.len() {
+        let run = (1..=LONGEST_REPEAT).find_map(|length| {
+            let mut times = 0;
+            while frames[start + times * length..]
+                .get(length..2 * length)
+                .is_some_and(|next| {
+                    next == &frames[start..start + length]
+                        && next.iter().all(|f| f.trim_start().starts_with("at "))
+                })
+            {
+                times += 1;
+            }
+            (times + 1 >= FEWEST_REPEATS).then_some(Repeat {
+                frames: length,
+                times,
+                last: start + length - 1,
+                end: start + (times + 1) * length - 1,
+            })
+        });
+        start = run.as_ref().map_or(start, |run| run.end) + 1;
+        found.extend(run);
+    }
+    found
+}
+
+/// Whether the line that opens an exception (a header, a `Caused by:`, a
+/// `Suppressed:`) names one whose stack is that of a thread stopped while it
+/// waited: the `InterruptedException` it got, or what JUnit makes of the stack
+/// of the thread a preemptive timeout gave up on (`ExecutionTimeoutException`,
+/// nested in a class whose name changed between its versions).
+fn names_a_stopped_thread(line: &str) -> bool {
+    let line = line.lines().next().unwrap_or_default().trim_start();
+    let line = ["Caused by: ", "Suppressed: "]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        .unwrap_or(line);
+    let exception = line.split(':').next().unwrap_or(line).trim_end();
+    exception == "java.lang.InterruptedException"
+        || exception.ends_with("$ExecutionTimeoutException")
+}
+
 /// Push frames to `output`, collapsing runs of consecutive framework frames
 /// into a single `"\t... N framework frames omitted"` marker.
 ///
@@ -353,8 +438,12 @@ fn is_structural_line(line: &str) -> bool {
 ///
 /// When `max_app_frames` is `Some(n)`, at most `n` non-structural application
 /// frames are kept (root-cause mode). Structural lines bypass the cap.
+///
+/// Under a `header` that names a stopped thread, and under such a structural
+/// line, the first [`STOPPED_THREAD_FRAMES`] frames are kept as they are.
 fn add_frames(
     output: &mut Vec<Entry>,
+    header: &str,
     frames: &[String],
     app_packages: &[String],
     max_app_frames: Option<usize>,
@@ -364,11 +453,40 @@ fn add_frames(
         return;
     }
 
+    let top_frames = |line: &str| match names_a_stopped_thread(line) {
+        true => STOPPED_THREAD_FRAMES,
+        false => 0,
+    };
+    let mut top = top_frames(header);
     let mut app_count: usize = 0;
     let mut framework_count: usize = 0;
-    for frame in frames {
+    let repeated = repeats(frames);
+    let mut index = 0;
+    while index < frames.len() {
+        let frame = &frames[index];
+        // The frames a run of repeats ends with stand for all of it: the marker goes under them.
+        let run = repeated.iter().find(|run| run.last == index);
+        index = run.map_or(index, |run| run.end) + 1;
+        let repeat = run.map(|run| Entry::FramesRepeated {
+            frames: run.frames,
+            times: run.times,
+        });
+        let before = output.len();
         let structural = is_structural_line(frame);
-        if structural || is_application_frame(frame, app_packages) {
+        let app = !structural && is_application_frame(frame, app_packages);
+        if structural {
+            top = top_frames(frame);
+        } else if top > 0 {
+            // Only frames stand at the top of a stack: a `... 3 more` ends it.
+            let is_frame = frame.trim_start().starts_with("at ");
+            top = if is_frame { top - 1 } else { 0 };
+            if is_frame && !app {
+                output.push(Entry::Frame(frame.clone()));
+            }
+        }
+        if output.len() > before {
+            // Kept as the top of a stopped thread's stack.
+        } else if structural || app {
             if framework_count > 0 {
                 output.push(Entry::FramesOmitted(framework_count));
                 framework_count = 0;
@@ -381,6 +499,13 @@ fn add_frames(
             }
         } else {
             framework_count += 1;
+        }
+        if let Some(repeat) = repeat {
+            if framework_count > 0 {
+                output.push(Entry::FramesOmitted(framework_count));
+                framework_count = 0;
+            }
+            output.push(repeat);
         }
     }
     if framework_count > 0 {
@@ -430,6 +555,10 @@ enum Entry {
     },
     Frame(String),
     FramesOmitted(usize),
+    FramesRepeated {
+        frames: usize,
+        times: usize,
+    },
     MessageOmitted(usize),
     ChainOmitted,
 }
@@ -471,6 +600,14 @@ impl Entry {
             Entry::FramesOmitted(n) => out.push((
                 Part::Omitted,
                 Cow::Owned(format!("\t... {n} framework frames omitted")),
+            )),
+            Entry::FramesRepeated { frames: 1, times } => out.push((
+                Part::Omitted,
+                Cow::Owned(format!("\t... the same frame {times} more times")),
+            )),
+            Entry::FramesRepeated { frames, times } => out.push((
+                Part::Omitted,
+                Cow::Owned(format!("\t... the same {frames} frames {times} more times")),
             )),
             Entry::MessageOmitted(n) => out.push((
                 Part::Omitted,
@@ -546,13 +683,13 @@ pub(crate) fn process(raw: &str, app_packages: &[String], max_lines: usize) -> O
     let mut out: Vec<Entry> = Vec::new();
     for (i, seg) in wrappers.iter().enumerate() {
         push_wrapper_header(&mut out, &seg.header, i > 0);
-        add_frames(&mut out, &seg.frames, app_packages, None);
+        add_frames(&mut out, &seg.header, &seg.frames, app_packages, None);
     }
     // No `Caused by:` chain — the top header is the root cause.
     let root_idx = out.len();
     out.push(root_header(&root.header, !wrappers.is_empty()));
     let root_cap = (!wrappers.is_empty()).then_some(DEFAULT_ROOT_CAUSE_APP_FRAMES);
-    add_frames(&mut out, &root.frames, app_packages, root_cap);
+    add_frames(&mut out, &root.header, &root.frames, app_packages, root_cap);
 
     if max_lines > 0 && rendered_lines(&out) > max_lines {
         out = apply_hard_cap(out, segments.len(), root_idx, max_lines);
@@ -745,6 +882,71 @@ mod tests {
         assert_eq!(segs[0].frames.len(), 1, "only real frames are frames");
         assert_eq!(segs[1].header, "Caused by: java.lang.Error: first\nsecond");
         assert_eq!(segs[1].frames, vec!["\t... 3 more"]);
+    }
+
+    #[test]
+    fn parse_segments_keeps_the_lines_of_a_message_that_look_like_frames() {
+        // AssertJ's soft assertions: a line per failure that says where, at
+        // the start of a line, the last of them right above the real frames.
+        let soft = "org.assertj.core.error.AssertJMultipleFailuresError: \n\
+                    Multiple Failures (2 failures)\n\
+                    -- failure 1 --\n\
+                    expected: 2\n\
+                    \x20but was: 1\n\
+                    at ShopTest.sums(ShopTest.java:85)\n\
+                    -- failure 2 --\n\
+                    expected: \"y\"\n\
+                    \x20but was: \"x\"\n\
+                    at ShopTest.sums(ShopTest.java:86)\n\
+                    \tat org.assertj.core.api.SoftAssertions.assertAll(SoftAssertions.java:35)\n\
+                    \tat com.example.ShopTest.sums(ShopTest.java:88)";
+        let segs = parse_segments(soft);
+        assert_eq!(segs.len(), 1);
+        assert!(
+            segs[0]
+                .header
+                .ends_with("at ShopTest.sums(ShopTest.java:86)"),
+            "{}",
+            segs[0].header
+        );
+        assert_eq!(segs[0].header.lines().count(), 10);
+        assert_eq!(segs[0].frames.len(), 2);
+
+        // A throwable among the elements of a collection, printed with its
+        // stack trace; what was expected of them comes after it.
+        let nested = "java.lang.AssertionError: \n\
+                      Expecting no elements of:\n\
+                      \x20 [com.example.Unavailable: try again later\n\
+                      \tat com.example.Client.call(Client.java:12)\n\
+                      \tat com.example.ShopTest.lambda$calls$1(ShopTest.java:76)]\n\
+                      to be instances of:\n\
+                      \x20 com.example.Unavailable\n\
+                      \n\
+                      \tat com.example.ShopTest.carriesNoBody(ShopTest.java:163)\n\
+                      \tSuppressed: java.lang.Error: late\n\
+                      a second line of it\n\
+                      \t\tat com.example.ShopTest.close(ShopTest.java:9)";
+        let segs = parse_segments(nested);
+        assert!(
+            segs[0]
+                .header
+                .ends_with("to be instances of:\n  com.example.Unavailable"),
+            "{}",
+            segs[0].header
+        );
+        // The lines of a `Suppressed:` block stay frames, whatever their shape.
+        assert_eq!(segs[0].frames.len(), 4);
+        assert_eq!(
+            segs[0].frames[0],
+            "\tat com.example.ShopTest.carriesNoBody(ShopTest.java:163)"
+        );
+
+        // With no indented frame to tell them by, frames at the start of a line are frames.
+        let flat =
+            "java.lang.Error: boom\nat com.example.A.foo(A.java:1)\nat com.example.B.bar(B.java:2)";
+        let segs = parse_segments(flat);
+        assert_eq!(segs[0].header, "java.lang.Error: boom");
+        assert_eq!(segs[0].frames.len(), 2);
     }
 
     #[test]
@@ -999,6 +1201,7 @@ mod tests {
         let mut out = Vec::new();
         add_frames(
             &mut out,
+            "java.lang.Error: boom",
             &frames,
             app_packages,
             Some(DEFAULT_ROOT_CAUSE_APP_FRAMES),
@@ -1111,10 +1314,147 @@ mod tests {
         assert!(out.contains("framework frames omitted"));
     }
 
+    #[test]
+    fn keeps_the_top_of_the_stack_of_a_thread_a_timeout_gave_up_on() {
+        // `assertTimeoutPreemptively` over an HTTP call that got no answer (2026-12-11, map).
+        let trace = "org.opentest4j.AssertionFailedError: execution timed out after 5000 ms\n\
+                     \tat org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Assertions.java:3570)\n\
+                     \tat shop.ClientTest.givesUp(ClientTest.java:52)\n\
+                     Caused by: org.junit.jupiter.api.timeout.PreemptiveTimeoutUtils$ExecutionTimeoutException: Execution timed out in thread junit-timeout-thread-1\n\
+                     \tat java.base/sun.nio.ch.Net.poll(Native Method)\n\
+                     \tat java.base/sun.nio.ch.NioSocketImpl.park(NioSocketImpl.java:190)\n\
+                     \tat java.base/sun.nio.ch.NioSocketImpl.timedRead(NioSocketImpl.java:279)\n\
+                     \tat java.base/sun.nio.ch.NioSocketImpl.implRead(NioSocketImpl.java:302)\n\
+                     \tat java.base/sun.nio.ch.NioSocketImpl.read(NioSocketImpl.java:354)\n\
+                     \tat java.base/java.net.HttpURLConnection.getResponseCode(HttpURLConnection.java:493)\n\
+                     \tat shop.ClientTest.lambda$givesUp$0(ClientTest.java:53)\n\
+                     \tat java.base/java.lang.Thread.run(Thread.java:1474)";
+        assert_eq!(
+            process(trace, &pkgs("shop."), 50).unwrap(),
+            "org.opentest4j.AssertionFailedError: execution timed out after 5000 ms\n\
+             \t... 1 framework frames omitted\n\
+             \tat shop.ClientTest.givesUp(ClientTest.java:52)\n\
+             Caused by: org.junit.jupiter.api.timeout.PreemptiveTimeoutUtils$ExecutionTimeoutException: Execution timed out in thread junit-timeout-thread-1\n\
+             \tat java.base/sun.nio.ch.Net.poll(Native Method)\n\
+             \tat java.base/sun.nio.ch.NioSocketImpl.park(NioSocketImpl.java:190)\n\
+             \tat java.base/sun.nio.ch.NioSocketImpl.timedRead(NioSocketImpl.java:279)\n\
+             \tat java.base/sun.nio.ch.NioSocketImpl.implRead(NioSocketImpl.java:302)\n\
+             \t... 2 framework frames omitted\n\
+             \tat shop.ClientTest.lambda$givesUp$0(ClientTest.java:53)\n\
+             \t... 1 framework frames omitted"
+        );
+    }
+
+    #[test]
+    fn shows_once_the_frames_of_a_recursion_that_never_ends() {
+        let mut trace = String::from("java.lang.StackOverflowError\n");
+        trace.push_str("\tat java.base/java.lang.String.valueOf(String.java:4500)\n");
+        trace.push_str(&"\tat shop.Tree.depth(Tree.java:32)\n".repeat(1000));
+        trace.push_str("\tat shop.TreeTest.measures(TreeTest.java:9)");
+        assert_eq!(
+            process(&trace, &pkgs("shop."), 50).unwrap(),
+            "java.lang.StackOverflowError\n\
+             \t... 1 framework frames omitted\n\
+             \tat shop.Tree.depth(Tree.java:32)\n\
+             \t... the same frame 999 more times\n\
+             \tat shop.TreeTest.measures(TreeTest.java:9)"
+        );
+
+        // Round through several methods, a library's among them, and cut where the stack ended.
+        let round = "\tat shop.Node.visit(Node.java:12)\n\
+                     \tat org.lib.Walker.walk(Walker.java:40)\n\
+                     \tat org.lib.Walker.each(Walker.java:22)\n\
+                     \tat shop.Leaf.accept(Leaf.java:7)\n";
+        let trace = format!(
+            "java.lang.StackOverflowError\n{}\tat shop.Node.visit(Node.java:12)\n\
+             \tat shop.TreeTest.measures(TreeTest.java:9)",
+            round.repeat(250)
+        );
+        assert_eq!(
+            process(&trace, &pkgs("shop."), 50).unwrap(),
+            "java.lang.StackOverflowError\n\
+             \tat shop.Node.visit(Node.java:12)\n\
+             \t... 2 framework frames omitted\n\
+             \tat shop.Leaf.accept(Leaf.java:7)\n\
+             \t... the same 4 frames 249 more times\n\
+             \tat shop.Node.visit(Node.java:12)\n\
+             \tat shop.TreeTest.measures(TreeTest.java:9)"
+        );
+
+        // A method that calls itself once is shown as it is.
+        let twice = "java.lang.IllegalStateException: no\n\
+                     \tat shop.Tree.depth(Tree.java:32)\n\
+                     \tat shop.Tree.depth(Tree.java:32)\n\
+                     \tat shop.TreeTest.measures(TreeTest.java:9)";
+        assert_eq!(process(twice, &pkgs("shop."), 50).unwrap(), twice);
+    }
+
+    #[test]
+    fn keeps_the_top_of_the_stack_of_an_interrupted_thread() {
+        // `@Timeout` interrupts the thread of the test, and reports what that threw as suppressed.
+        let trace = "java.util.concurrent.TimeoutException: waits() timed out after 300 milliseconds\n\
+                     \tat java.base/java.util.ArrayList.forEach(ArrayList.java:1612)\n\
+                     \tSuppressed: java.lang.InterruptedException: sleep interrupted\n\
+                     \t\tat java.base/java.lang.Thread.sleepNanos0(Native Method)\n\
+                     \t\tat java.base/java.lang.Thread.sleepNanos(Thread.java:562)\n\
+                     \t\tat java.base/java.lang.Thread.sleep(Thread.java:593)\n\
+                     \t\tat shop.ATest.waits(ATest.java:94)\n\
+                     \t\tat java.base/java.lang.reflect.Method.invoke(Method.java:580)\n\
+                     \t\t... 2 more";
+        assert_eq!(
+            process(trace, &pkgs("shop."), 50).unwrap(),
+            "java.util.concurrent.TimeoutException: waits() timed out after 300 milliseconds\n\
+             \t... 1 framework frames omitted\n\
+             \tSuppressed: java.lang.InterruptedException: sleep interrupted\n\
+             \t\tat java.base/java.lang.Thread.sleepNanos0(Native Method)\n\
+             \t\tat java.base/java.lang.Thread.sleepNanos(Thread.java:562)\n\
+             \t\tat java.base/java.lang.Thread.sleep(Thread.java:593)\n\
+             \t\tat shop.ATest.waits(ATest.java:94)\n\
+             \t... 2 framework frames omitted"
+        );
+        // The frames of any other exception go as before, the one that threw it among them.
+        let other = "java.lang.IllegalStateException: no\n\
+                     \tat org.lib.Check.state(Check.java:7)\n\
+                     \tat shop.ATest.waits(ATest.java:94)";
+        assert_eq!(
+            process(other, &pkgs("shop."), 50).unwrap(),
+            "java.lang.IllegalStateException: no\n\
+             \t... 1 framework frames omitted\n\
+             \tat shop.ATest.waits(ATest.java:94)"
+        );
+    }
+
+    #[test]
+    fn tells_the_exceptions_of_a_stopped_thread_by_their_type() {
+        assert!(names_a_stopped_thread(
+            "java.lang.InterruptedException: sleep interrupted"
+        ));
+        assert!(names_a_stopped_thread("java.lang.InterruptedException"));
+        assert!(names_a_stopped_thread(
+            "\tSuppressed: java.lang.InterruptedException"
+        ));
+        // JUnit 5.9 had it in `AssertTimeoutPreemptively`.
+        assert!(names_a_stopped_thread(
+            "Caused by: org.junit.jupiter.api.AssertTimeoutPreemptively$ExecutionTimeoutException: Execution timed out in thread junit-timeout-thread-1"
+        ));
+        assert!(!names_a_stopped_thread(
+            "java.util.concurrent.TimeoutException: waits() timed out after 300 milliseconds"
+        ));
+        assert!(!names_a_stopped_thread(
+            "java.lang.IllegalStateException: java.lang.InterruptedException"
+        ));
+    }
+
     fn collect_collapsed(frames: &[&str], app_packages: &[String]) -> Vec<String> {
         let frames: Vec<String> = frames.iter().map(|s| s.to_string()).collect();
         let mut out = Vec::new();
-        add_frames(&mut out, &frames, app_packages, None);
+        add_frames(
+            &mut out,
+            "java.lang.Error: boom",
+            &frames,
+            app_packages,
+            None,
+        );
         rendered(out)
     }
 

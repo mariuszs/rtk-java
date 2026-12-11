@@ -781,7 +781,14 @@ fn render_failure_block_capped(
                 if let Some(kind_label) = failure_kind_label(f) {
                     let frames_in_trace = label_frames_repeat_trace(&kind_label, f);
                     for line in kind_label.lines() {
-                        if frames_in_trace && is_label_frame_line(line) {
+                        // AssertJ's cut-frames note is a hint to reconfigure
+                        // AssertJ, never a diagnostic. Since a message runs up
+                        // to the frames that close the trace (stack_trace's
+                        // `segment`), AssertJ's frames are the message's and
+                        // are printed here, once; the note goes either way.
+                        if ASSERTJ_REMAINING_FRAMES_RE.is_match(line)
+                            || frames_in_trace && is_label_frame_line(line)
+                        {
                             continue;
                         }
                         writeln!(out, "[ERROR]     {line}").ok();
@@ -3141,7 +3148,9 @@ mod tests {
     /// rendered twice: once under the label, once (compacted) as the trace.
     /// 23.3k chars over 23 real renders of 2026-11-12..20, mostly TDD RED runs
     /// against `UnsupportedOperationException` stubs. Fixture: real report of
-    /// that shape (installed render 2449 chars).
+    /// that shape (installed render 2449 chars). Since the trace's message
+    /// runs up to the frames that close it, those frames are the message's and
+    /// print once, under the label; AssertJ's cut-frames note does not.
     #[test]
     fn enrich_failure_does_not_repeat_assertj_message_frames() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3171,7 +3180,7 @@ mod tests {
         );
         let out = render_test_run(&raw, &run_in(tmp.path()));
         let text = &out.text;
-        // The throw site still lands once per test, as part of the trace.
+        // The throw site still lands once per test.
         assert_eq!(
             text.matches("PurgeClient.preview(PurgeClient.java:5)")
                 .count(),
