@@ -1,0 +1,232 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] -----------------------< com.example:najemnik >------------------------
+[INFO] Building najemnik 0.0.1-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.5.0:resources (default-resources) @ najemnik ---
+[INFO] Copying 4 resources from src/main/resources to target/classes
+[INFO] Copying 58 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.16.0:compile (default-compile) @ najemnik ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 277 source files with javac [debug parameters release 25] to target/classes
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/service/package-info.java: a package-info.java file has already been seen for package unnamed package
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/model/SupplierInvoice.java:[42,1] Generating equals/hashCode implementation but without a call to superclass, even though this class does not extend java.lang.Object. If this is intentional, add '@EqualsAndHashCode(callSuper=false)' to your type.
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/service/package-info.java: a package-info.java file has already been seen for package unnamed package
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/service/package-info.java: a package-info.java file has already been seen for package unnamed package
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/service/package-info.java: a package-info.java file has already been seen for package unnamed package
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/service/package-info.java: a package-info.java file has already been seen for package unnamed package
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/assistant/AssistantConfiguration.java:[32,33] defaultToolCallbacks(java.util.List<org.springframework.ai.tool.ToolCallback>) in org.springframework.ai.chat.client.ChatClient.Builder has been deprecated and marked for removal
+[WARNING] /home/user/projects/najemnik/src/main/java/com/example/najemnik/dto/package-info.java: a package-info.java file has already been seen for package unnamed package
+[WARNING] Implicitly compiled files were not subject to annotation processing.
+  Use -implicit to specify a policy for implicit compilation.
+[INFO] /home/user/projects/najemnik/src/main/java/com/example/najemnik/assistant/AssistantTools.java: /home/user/projects/najemnik/src/main/java/com/example/najemnik/assistant/AssistantTools.java uses or overrides a deprecated API.
+[INFO] /home/user/projects/najemnik/src/main/java/com/example/najemnik/assistant/AssistantTools.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- typescript-generator:4.1.1:generate (generate-frontend-types) @ najemnik ---
+Running TypeScriptGenerator version 4.1.1
+Loading class org.jspecify.annotations.Nullable
+Loading class java.math.BigDecimal
+Loading class java.time.YearMonth
+Scanning classpath
+Scanning finished in 1.42 seconds. Total number of classes: 61898.
+Parsing 'com.example.najemnik.controller.AccountAdminController'
+Parsing 'com.example.najemnik.controller.AccountController'
+Parsing 'com.example.najemnik.controller.AssistantController'
+Parsing 'com.example.najemnik.controller.AuthController'
+Parsing 'com.example.najemnik.controller.DashboardController'
+Parsing 'com.example.najemnik.controller.InvoiceController'
+Parsing 'com.example.najemnik.controller.InvoicePreviewController'
+Parsing 'com.example.najemnik.controller.LeaseController'
+Parsing 'com.example.najemnik.controller.LedgerController'
+Parsing 'com.example.najemnik.controller.MeterReadingController'
+Parsing 'com.example.najemnik.controller.MonthlyCardController'
+Parsing 'com.example.najemnik.controller.PendingCorrectionController'
+Parsing 'com.example.najemnik.controller.ReportController'
+Parsing 'com.example.najemnik.controller.SupplierDueController'
+Parsing 'com.example.najemnik.controller.TaxPaymentController'
+Parsing 'com.example.najemnik.controller.TenantController'
+Parsing 'com.example.najemnik.controller.UtilityTypeController'
+Parsing 'com.example.najemnik.service.AccountService' used in 'AccountController.accountService'
+Parsing 'com.example.najemnik.security.SessionLogin' used in 'AccountController.sessionLogin'
+Parsing 'com.example.najemnik.assistant.AssistantProperties' used in 'AccountController.assistantProperties'
+Parsing 'com.example.najemnik.assistant.Assistant' used in 'AssistantController.assistant'
+Parsing 'com.example.najemnik.service.LeaseService' used in 'LeaseController.leaseService'
+Parsing 'com.example.najemnik.service.LeaseClosingService' used in 'LeaseController.leaseClosingService'
+Parsing 'com.example.najemnik.model.LedgerScope' used in 'LedgerController.scope'
+Parsing 'com.example.najemnik.model.LedgerEntry' used in 'LedgerController.history'
+Parsing 'com.example.najemnik.model.BalanceView' used in 'LedgerController.balanceView'
+Parsing 'com.example.najemnik.service.CycleTaskService$CycleTask' used in 'LedgerController.cycleTasks'
+Parsing 'com.example.najemnik.service.LedgerService' used in 'LedgerController.ledgerService'
+Parsing 'com.example.najemnik.service.LeaseChainService' used in 'LedgerController.leaseChainService'
+Parsing 'com.example.najemnik.service.CycleTaskService' used in 'LedgerController.cycleTaskService'
+Parsing 'com.example.najemnik.model.MeterReading' used in 'MeterReadingController.all'
+Parsing 'com.example.najemnik.service.MonthlyCardService' used in 'MonthlyCardController.monthlyCardService'
+Parsing 'com.example.najemnik.service.CardVerificationService' used in 'MonthlyCardController.cardVerificationService'
+Parsing 'com.example.najemnik.service.TaxPaymentService' used in 'MonthlyCardController.taxPaymentService'
+Parsing 'com.example.najemnik.repository.AccountRepository' used in 'AccountService.accountRepository'
+Parsing 'com.example.najemnik.model.PasswordHasher' used in 'AccountService.passwordHasher'
+Parsing 'java.time.Clock' used in 'AccountService.clock'
+Parsing 'java.time.Duration' used in 'AssistantProperties.conversationIdle'
+Parsing 'com.example.najemnik.model.TokenPrices' used in 'AssistantProperties.prices'
+Parsing 'org.springframework.beans.factory.DisposableBean' used in 'Assistant.<interface>'
+Parsing 'com.example.najemnik.repository.LeaseRepository' used in 'LeaseService.leaseRepository'
+Parsing 'com.example.najemnik.repository.TenantRepository' used in 'LeaseService.tenantRepository'
+Parsing 'com.example.najemnik.service.RepricingService' used in 'LeaseService.repricing'
+Parsing 'com.example.najemnik.repository.LeaseClosingRepository' used in 'LeaseClosingService.closingRepository'
+Parsing 'com.example.najemnik.repository.MonthlyCardRepository' used in 'LeaseClosingService.monthlyCardRepository'
+Parsing 'com.example.najemnik.repository.PendingCorrectionRepository' used in 'LeaseClosingService.pendingCorrectionRepository'
+Parsing 'com.example.najemnik.model.LeaseRef' used in 'LedgerScope.lease'
+Parsing 'com.example.najemnik.model.OpeningBalance' used in 'LedgerScope.opening'
+Parsing 'com.example.najemnik.model.LedgerEntryType' used in 'LedgerEntry.type'
+Parsing 'com.example.najemnik.model.MonthlySummary' used in 'BalanceView.months'
+Parsing 'com.example.najemnik.model.BalanceCard' used in 'BalanceView.cards'
+Parsing 'com.example.najemnik.model.ChargeDetail' used in 'BalanceView.settlement'
+Parsing 'com.example.najemnik.model.BalanceCorrection' used in 'BalanceView.pendingCorrections'
+Parsing 'com.example.najemnik.service.CycleTaskService$CarriedCorrection' used in 'CycleTask.pendingCorrections'
+Parsing 'com.example.najemnik.model.CardStep' used in 'CycleTask.step'
+Parsing 'com.example.najemnik.repository.TenantChargeRepository' used in 'LedgerService.chargeRepository'
+Parsing 'com.example.najemnik.repository.TenantPaymentRepository' used in 'LedgerService.paymentRepository'
+Parsing 'com.example.najemnik.repository.SupplierInvoiceRepository' used in 'LedgerService.invoiceRepository'
+Parsing 'com.example.najemnik.repository.MeterReadingRepository' used in 'LedgerService.meterReadingRepository'
+Parsing 'com.example.najemnik.repository.UtilityTypeRepository' used in 'LedgerService.utilityTypeRepository'
+Parsing 'org.springframework.context.ApplicationEventPublisher' used in 'LedgerService.eventPublisher'
+Parsing 'com.example.najemnik.service.SourceInvoiceLookup' used in 'CycleTaskService.sourceInvoiceLookup'
+Parsing 'com.example.najemnik.model.UtilityType' used in 'MeterReading.utilityType'
+Parsing 'com.example.najemnik.model.AccountOwned' used in 'MeterReading.<superClass>'
+Parsing 'com.example.najemnik.service.MeterReadingService' used in 'MonthlyCardService.meterReadingService'
+Parsing 'com.example.najemnik.repository.TaxPaymentRepository' used in 'TaxPaymentService.taxPaymentRepository'
+Parsing 'java.time.ZoneId' used in 'Clock.zone'
+Parsing 'java.time.InstantSource' used in 'Clock.<interface>'
+Parsing 'java.time.temporal.TemporalUnit' used in 'Duration.units'
+Parsing 'java.time.temporal.TemporalAmount' used in 'Duration.<interface>'
+Parsing 'java.io.Serializable' used in 'Duration.<interface>'
+Parsing 'jakarta.persistence.EntityManager' used in 'RepricingService.entityManager'
+Parsing 'com.example.najemnik.model.BilledUnavailable' used in 'MonthlySummary.billedUnavailable'
+Parsing 'com.example.najemnik.model.MonthLine' used in 'MonthlySummary.charges'
+Parsing 'com.example.najemnik.model.PaymentDetail' used in 'MonthlySummary.payments'
+Parsing 'com.example.najemnik.model.MonthlyCardStatus' used in 'BalanceCard.status'
+Parsing 'com.example.najemnik.model.BalanceCard$Covered' used in 'BalanceCard.covers'
+Parsing 'com.example.najemnik.model.PaymentState' used in 'BalanceCard.paymentState'
+Parsing 'com.example.najemnik.model.CardVerification$Pending' used in 'BalanceCorrection.pending'
+Parsing 'com.example.najemnik.model.CardVerification$CorrectionTarget' used in 'BalanceCorrection.target'
+Parsing 'com.example.najemnik.service.CardPage$SourceInvoice' used in 'CarriedCorrection.sourceInvoices'
+Parsing 'com.example.najemnik.model.PriceTerm' used in 'UtilityType.priceTerm'
+Parsing 'com.example.najemnik.service.WritePreviews' used in 'MeterReadingService.writePreviews'
+Parsing 'org.springframework.data.jpa.repository.JpaRepository' used in 'AccountRepository.<interface>'
+Parsing 'com.example.najemnik.model.Account' used in 'AccountRepository.<interface>'
+Parsing 'java.time.zone.ZoneRules' used in 'ZoneId.rules'
+Parsing 'java.lang.Comparable' used in 'Duration.<interface>'
+Parsing 'com.example.najemnik.model.Lease' used in 'LeaseRepository.<interface>'
+Parsing 'com.example.najemnik.model.Tenant' used in 'TenantRepository.<interface>'
+Parsing 'jakarta.persistence.FlushModeType' used in 'EntityManager.flushMode'
+Parsing 'jakarta.persistence.CacheRetrieveMode' used in 'EntityManager.cacheRetrieveMode'
+Parsing 'jakarta.persistence.CacheStoreMode' used in 'EntityManager.cacheStoreMode'
+Parsing 'jakarta.persistence.EntityTransaction' used in 'EntityManager.transaction'
+Parsing 'jakarta.persistence.EntityManagerFactory' used in 'EntityManager.entityManagerFactory'
+Parsing 'jakarta.persistence.criteria.CriteriaBuilder' used in 'EntityManager.criteriaBuilder'
+Parsing 'jakarta.persistence.metamodel.Metamodel' used in 'EntityManager.metamodel'
+Parsing 'java.lang.AutoCloseable' used in 'EntityManager.<interface>'
+Parsing 'com.example.najemnik.model.LeaseClosing' used in 'LeaseClosingRepository.<interface>'
+Parsing 'com.example.najemnik.model.MonthlyCard' used in 'MonthlyCardRepository.<interface>'
+Parsing 'com.example.najemnik.model.PendingCorrection' used in 'PendingCorrectionRepository.<interface>'
+Parsing 'com.example.najemnik.model.MonthLine$Utility' used in 'MonthLine.utilityType'
+Parsing 'com.example.najemnik.model.CardVerification$CardRef' used in 'MonthLine.card'
+Parsing 'com.example.najemnik.model.CardBreakdown$PriceListRef' used in 'MonthLine.priceList'
+Parsing 'com.example.najemnik.model.MonthLine$SourceWithheld' used in 'MonthLine.sourceWithheld'
+Parsing 'com.example.najemnik.model.BalanceCard$Part' used in 'Covered.part'
+Parsing 'com.example.najemnik.model.PendingCorrectionStatus' used in 'Pending.status'
+Parsing 'com.example.najemnik.model.CardVerification$Correction' used in 'Pending.added'
+Parsing 'com.example.najemnik.model.TenantCharge' used in 'TenantChargeRepository.<interface>'
+Parsing 'com.example.najemnik.model.TenantPayment' used in 'TenantPaymentRepository.<interface>'
+Parsing 'com.example.najemnik.model.SupplierInvoice' used in 'SupplierInvoiceRepository.<interface>'
+Parsing 'com.example.najemnik.model.TaxPayment' used in 'TaxPaymentRepository.<interface>'
+Parsing 'com.example.najemnik.model.AccountRole' used in 'Account.role'
+Parsing 'com.example.najemnik.model.Flat' used in 'Account.flat'
+Parsing 'java.time.zone.ZoneOffsetTransition' used in 'ZoneRules.transitions'
+Parsing 'java.time.zone.ZoneOffsetTransitionRule' used in 'ZoneRules.transitionRules'
+Parsing 'com.example.najemnik.model.LeaseStatus' used in 'Lease.status'
+Parsing 'com.example.najemnik.model.LeaseAmendment' used in 'Lease.amendments'
+Parsing 'com.example.najemnik.model.DepositOperation' used in 'Lease.depositOperations'
+Parsing 'com.example.najemnik.model.LeaseNote' used in 'Lease.notes'
+Parsing 'jakarta.persistence.Cache' used in 'EntityManagerFactory.cache'
+Parsing 'jakarta.persistence.PersistenceUnitUtil' used in 'EntityManagerFactory.persistenceUnitUtil'
+Parsing 'jakarta.persistence.PersistenceUnitTransactionType' used in 'EntityManagerFactory.transactionType'
+Parsing 'jakarta.persistence.SchemaManager' used in 'EntityManagerFactory.schemaManager'
+Parsing 'jakarta.persistence.metamodel.ManagedType' used in 'Metamodel.managedTypes'
+Parsing 'jakarta.persistence.metamodel.EntityType' used in 'Metamodel.entities'
+Parsing 'jakarta.persistence.metamodel.EmbeddableType' used in 'Metamodel.embeddables'
+Parsing 'com.example.najemnik.model.DepositDecision' used in 'LeaseClosing.depositDecision'
+Parsing 'com.example.najemnik.model.ChargeWithoutCard' used in 'LeaseClosing.chargesWithoutCard'
+Parsing 'com.example.najemnik.model.LeaseClosing$DifferencesAfterClosing' used in 'LeaseClosing.afterClosing'
+Parsing 'com.example.najemnik.model.CardLineItem' used in 'MonthlyCard.lineItems'
+Parsing 'com.example.najemnik.model.CardPayment' used in 'MonthlyCard.payments'
+Parsing 'com.example.najemnik.model.CardReading' used in 'MonthlyCard.readings'
+Parsing 'com.example.najemnik.model.CardEvent' used in 'MonthlyCard.events'
+Parsing 'com.example.najemnik.model.ChargeLineItem' used in 'TenantCharge.lineItems'
+Parsing 'com.example.najemnik.model.InvoiceSection' used in 'SupplierInvoice.sections'
+Parsing 'com.example.najemnik.model.PaymentPlanRow' used in 'SupplierInvoice.paymentPlan'
+Parsing 'org.springframework.data.repository.ListCrudRepository' used in 'JpaRepository.<interface>'
+Parsing 'org.springframework.data.repository.ListPagingAndSortingRepository' used in 'JpaRepository.<interface>'
+Parsing 'org.springframework.data.repository.query.QueryByExampleExecutor' used in 'JpaRepository.<interface>'
+Parsing 'java.time.ZoneOffset' used in 'ZoneOffsetTransition.offsetBefore'
+Parsing 'java.time.Month' used in 'ZoneOffsetTransitionRule.month'
+Parsing 'java.time.zone.ZoneOffsetTransitionRule$TimeDefinition' used in 'ZoneOffsetTransitionRule.timeDefinition'
+Parsing 'java.time.DayOfWeek' used in 'ZoneOffsetTransitionRule.dayOfWeek'
+Parsing 'com.example.najemnik.model.DepositOperationType' used in 'DepositOperation.operationType'
+Parsing 'jakarta.persistence.PersistenceUtil' used in 'PersistenceUnitUtil.<interface>'
+Parsing 'jakarta.persistence.metamodel.Attribute' used in 'ManagedType.attributes'
+Parsing 'jakarta.persistence.metamodel.SingularAttribute' used in 'ManagedType.singularAttributes'
+Parsing 'jakarta.persistence.metamodel.PluralAttribute' used in 'ManagedType.pluralAttributes'
+Parsing 'java.lang.Class' used in 'ManagedType.javaType'
+Parsing 'jakarta.persistence.metamodel.Type$PersistenceType' used in 'ManagedType.persistenceType'
+Parsing 'jakarta.persistence.metamodel.IdentifiableType' used in 'EntityType.supertype'
+Parsing 'jakarta.persistence.metamodel.Type' used in 'EntityType.idType'
+Parsing 'jakarta.persistence.metamodel.Bindable$BindableType' used in 'EntityType.bindableType'
+Parsing 'com.example.najemnik.model.PostClosingDifference' used in 'DifferencesAfterClosing.differences'
+Parsing 'com.example.najemnik.model.CardEventType' used in 'CardEvent.eventType'
+Parsing 'com.example.najemnik.model.ChargeItemType' used in 'ChargeLineItem.itemType'
+Parsing 'com.example.najemnik.model.AbstractLineItem' used in 'ChargeLineItem.<superClass>'
+Parsing 'com.example.najemnik.model.HasLineItems' used in 'TenantCharge.<interface>'
+Parsing 'com.example.najemnik.model.SectionType' used in 'InvoiceSection.sectionType'
+Parsing 'com.example.najemnik.model.InvoiceItem' used in 'InvoiceSection.items'
+Parsing 'com.example.najemnik.model.PaymentPlanRow$Kind' used in 'PaymentPlanRow.kind'
+Parsing 'java.time.temporal.TemporalAccessor' used in 'ZoneOffset.<interface>'
+Parsing 'java.time.temporal.TemporalAdjuster' used in 'ZoneOffset.<interface>'
+Parsing 'jakarta.persistence.metamodel.Attribute$PersistentAttributeType' used in 'Attribute.persistentAttributeType'
+Parsing 'java.lang.reflect.Member' used in 'Attribute.javaMember'
+Parsing 'jakarta.persistence.metamodel.PluralAttribute$CollectionType' used in 'PluralAttribute.collectionType'
+Parsing 'java.lang.reflect.GenericDeclaration' used in 'Class.<interface>'
+Parsing 'java.lang.reflect.Type' used in 'Class.<interface>'
+Parsing 'java.lang.reflect.AnnotatedElement' used in 'Class.<interface>'
+Parsing 'java.lang.constant.Constable' used in 'Class.<interface>'
+Parsing 'jakarta.persistence.metamodel.Bindable' used in 'EntityType.<interface>'
+Parsing 'com.example.najemnik.model.DifferenceDecision' used in 'PostClosingDifference.decision'
+Parsing 'org.springframework.data.repository.CrudRepository' used in 'ListCrudRepository.<interface>'
+Parsing 'org.springframework.data.repository.PagingAndSortingRepository' used in 'ListPagingAndSortingRepository.<interface>'
+Parsing 'java.lang.reflect.TypeVariable' used in 'GenericDeclaration.typeParameters'
+Parsing 'java.lang.annotation.Annotation' used in 'GenericDeclaration.annotations'
+Parsing 'java.lang.invoke.TypeDescriptor$OfField' used in 'Class.<interface>'
+Parsing 'java.lang.reflect.AnnotatedType' used in 'TypeVariable.annotatedBounds'
+Parsing 'java.lang.invoke.TypeDescriptor' used in 'OfField.<interface>'
+Parsing 'org.springframework.data.repository.Repository' used in 'CrudRepository.<interface>'
+Warning: Multiple classes are mapped to 'Type' name. Conflicting classes: [interface jakarta.persistence.metamodel.Type, interface java.lang.reflect.Type]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  10.860 s
+[INFO] Finished at: 2026-12-13T14:14:21+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal cz.habarta.typescript-generator:typescript-generator-maven-plugin:4.1.1:generate (generate-frontend-types) on project najemnik: Execution generate-frontend-types of goal cz.habarta.typescript-generator:typescript-generator-maven-plugin:4.1.1:generate failed: Multiple classes are mapped to the same name. You can use 'customTypeNaming' or 'customTypeNamingFunction' settings to resolve conflicts or exclude conflicting class if it was added accidentally. -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/PluginExecutionException
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by lombok.permit.Permit
+WARNING: Please consider reporting this to the maintainers of class lombok.permit.Permit
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release

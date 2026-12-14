@@ -558,6 +558,12 @@ static BUILD_FOOTER_RE: LazyLock<Regex> =
 /// matched and stays.
 static JUL_LOG_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:FINEST|FINER|FINE|CONFIG|INFO|WARNING):\s").unwrap());
+/// A diagnostic a plugin prints itself, with no Maven bracket:
+/// typescript-generator's `Warning: Multiple classes are mapped to 'Type'
+/// name. Conflicting classes: [...]`. Kept only inside the segment that failed
+/// the build — see [`failing_segment`].
+static PLUGIN_DIAGNOSTIC_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:warn(?:ing)?|error|severe|fatal)\s*:\s").unwrap());
 /// Logback/SLF4J console lines from the application under test
 /// (`2026-07-29 10:19:14.380  WARN [ , ] --- [main] c.d.Foo : msg`, the
 /// Spring Boot default pattern with and without the tracing MDC field).
@@ -844,7 +850,10 @@ fn filter_segments(raw: &str, app_packages: &[String]) -> MultiParts {
     let mut test_buf = String::new();
     let mut checkstyle_buf = String::new();
 
-    for seg in &segments {
+    // The build stops at the mojo that threw, so the last segment is the one
+    // that failed it (see [`failing_segment`]).
+    let last = segments.len().saturating_sub(1);
+    for (i, seg) in segments.iter().enumerate() {
         match seg.kind {
             SegmentKind::Compile => compile_buf.push_str(&seg.body),
             // The marker goes in with the body: it is how the test filter
@@ -876,7 +885,11 @@ fn filter_segments(raw: &str, app_packages: &[String]) -> MultiParts {
                     in_enforcer_warning = failed
                         && t.starts_with(WARNING_TAG)
                         && ENFORCER_RULE_FAILED_RE.is_match(strip_maven_prefix(t));
-                    if in_enforcer_warning || t.starts_with(ERROR_TAG) {
+                    let failing_plugin_says = failed
+                        && i == last
+                        && PLUGIN_DIAGNOSTIC_RE.is_match(t)
+                        && !is_mvn_startup_noise(t);
+                    if in_enforcer_warning || failing_plugin_says || t.starts_with(ERROR_TAG) {
                         parts.stray_errors.push(t.to_string());
                     }
                 }
@@ -1419,6 +1432,18 @@ fn is_maven_boilerplate(line: &str) -> bool {
 /// javac's whole error under `-Werror`, after the file it names.
 const WERROR_ERROR: &str = ": warnings found and -Werror specified";
 
+/// Line indices of the plugin segment that failed the build: from the last
+/// `--- plugin ---` marker before `BUILD FAILURE` up to that footer. A build
+/// stops at the mojo that threw, so the last segment is the failing one. `None`
+/// on a green build, or when no marker precedes the footer.
+fn failing_segment(lines: &[&str]) -> Option<std::ops::Range<usize>> {
+    let footer = lines.iter().position(|l| l.contains("BUILD FAILURE"))?;
+    let start = lines[..footer]
+        .iter()
+        .rposition(|l| PLUGIN_MARKER_RE.is_match(l.trim()))?;
+    Some(start + 1..footer)
+}
+
 fn filter_mvn_compile(output: &str) -> String {
     if is_untaggable_daemon_reactor(output) {
         return output.to_string();
@@ -1467,6 +1492,11 @@ fn filter_mvn_compile(output: &str) -> String {
         })
         .collect();
     let mut in_werror_warning = false;
+    // The segment of the mojo that failed the build. A plugin that prints its
+    // own `Warning: …` there is usually saying why it gave up, and a noisy
+    // codegen segment would otherwise drop the line for lacking an error word.
+    let all_lines: Vec<&str> = clean.lines().collect();
+    let failing = failing_segment(&all_lines);
     let mut result = String::with_capacity(clean.len() / 4);
 
     let push = |dst: &mut String, line: &str| {
@@ -1476,9 +1506,17 @@ fn filter_mvn_compile(output: &str) -> String {
         dst.push_str(line);
     };
 
-    for raw in clean.lines() {
+    for (i, raw) in all_lines.iter().enumerate() {
         let line = raw.trim();
         let stripped = strip_maven_prefix(line);
+
+        if failing.as_ref().is_some_and(|r| r.contains(&i))
+            && PLUGIN_DIAGNOSTIC_RE.is_match(line)
+            && !is_mvn_startup_noise(line)
+        {
+            push(&mut result, line);
+            continue;
+        }
 
         if in_profiler_summary {
             if line.is_empty() || line.starts_with(INFO_TAG) {
@@ -4050,6 +4088,57 @@ mod tests {
 
         assert!(!output.contains("RequireJavaVersion"), "{output}");
         assert!(!output.contains("Java 17 is required"), "{output}");
+    }
+
+    /// Usage review 2026-12-14: `./mvnw -q process-classes` failed in
+    /// typescript-generator with `Multiple classes are mapped to the same
+    /// name`; the plugin's own unprefixed `Warning: … Conflicting classes:
+    /// [...]`, the only line naming the classes, was dropped with the 180
+    /// `Parsing '…'` lines around it, and the agent grepped the tee log for
+    /// it. Real raw log, sanitized.
+    #[test]
+    fn test_compile_failure_keeps_the_failing_plugins_own_warning() {
+        let input = include_str!(
+            "../../../tests/fixtures/mvn_process_classes_plugin_warning_cause_raw.txt"
+        );
+        for (path, output) in [
+            ("compile", filter_mvn_compile(input)),
+            ("test", filter_mvn_test(input)),
+            ("piped", filter_mvn_piped(input)),
+        ] {
+            for needle in [
+                "Warning: Multiple classes are mapped to 'Type' name. Conflicting classes: [interface jakarta.persistence.metamodel.Type, interface java.lang.reflect.Type]",
+                "Multiple classes are mapped to the same name.",
+                "BUILD FAILURE",
+            ] {
+                assert!(
+                    output.contains(needle),
+                    "{path}: lost `{needle}`:\n{output}"
+                );
+            }
+            assert!(!output.contains("Parsing '"), "{path}:\n{output}");
+            assert!(!output.contains("sun.misc.Unsafe"), "{path}:\n{output}");
+        }
+    }
+
+    /// The same plugin warning on a green build is not a cause; nor is a
+    /// warning in a segment that did not fail.
+    #[test]
+    fn test_compile_drops_a_plugin_warning_outside_the_failing_segment() {
+        let green = "[INFO] --- typescript-generator:4.1.1:generate (gen) @ app ---\n\
+            Warning: Multiple classes are mapped to 'Type' name.\n\
+            [INFO] BUILD SUCCESS\n";
+        assert!(!filter_mvn_compile(green).contains("Warning:"));
+
+        let earlier = "[INFO] --- typescript-generator:4.1.1:generate (gen) @ app ---\n\
+            Warning: Multiple classes are mapped to 'Type' name.\n\
+            [INFO] --- exec:3.5.0:exec (bundle) @ app ---\n\
+            npm error code E404\n\
+            [INFO] BUILD FAILURE\n\
+            [ERROR] Failed to execute goal org.codehaus.mojo:exec-maven-plugin:3.5.0:exec (bundle) on project app: Command execution failed.\n";
+        let output = filter_mvn_compile(earlier);
+        assert!(!output.contains("Warning:"), "{output}");
+        assert!(output.contains("npm error code E404"), "{output}");
     }
 
     /// Checkstyle prints `File.java:[12]` without a column too; two rules on
