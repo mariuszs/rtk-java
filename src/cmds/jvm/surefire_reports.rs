@@ -418,6 +418,9 @@ const CAPTURED_METRICS_EXPORT_NOISE: &[&str] = &[
     "io.micrometer.shaded",
     "i.micrometer.statsd.StatsdMeterRegistry",
     "io.micrometer.statsd.StatsdMeterRegistry",
+    // logback `%logger{36}` abbreviates by width: auth prints these two.
+    "i.m.statsd.StatsdMeterRegistry",
+    "i.m.s.StatsdMeterRegistry",
 ];
 
 /// The header of a trace logged under a record: `java.net.FooException: …`
@@ -448,13 +451,38 @@ static CAPTURED_FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:at [\w$.<>]+[.(]|\.\.\. \d+ (?:common|framework) frames omitted)").unwrap()
 });
 
-/// A log line's timestamp prefix. The remainder is the dedup key for
-/// [`collapse_repeated_log_lines`] — two emissions of the same logger event
-/// differ only in the stamp.
+/// A log line's timestamp prefix, with Spring Boot 3.4's zone offset
+/// (`08:11:15.191+01:00`). The remainder is what [`log_dedup_key`] keys on.
 static CAPTURED_LOG_STAMP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}[.,]\d{1,9}\s+(?<rest>.+)$")
-        .unwrap()
+    Regex::new(
+        r"^\s*(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}[.,]\d{1,9}(?:Z|[+-]\d{2}:?\d{2})?\s+(?<rest>.+)$",
+    )
+    .unwrap()
 });
+
+/// A bracketed field in a log line's head: the thread (`[o-auto-1-exec-3]`,
+/// `[udp-epoll-2]`), Spring Boot's application name, a logback MDC.
+static LOG_HEAD_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]").unwrap());
+
+/// What two emissions of one logger event share: the line without its stamp,
+/// and with the bracketed fields of its head blanked. A request pool logs the
+/// same record from a different thread each time, and pads the name to a
+/// width that cuts it from the left (`[o-auto-1-exec-3]`, `[-auto-1-exec-10]`).
+/// The head ends at the logger's separator (` : ` Spring Boot, ` - ` logback);
+/// brackets in the message are the message, and stay in the key.
+fn log_dedup_key(line: &str) -> Option<String> {
+    let rest = CAPTURED_LOG_STAMP_RE.captures(line)?.name("rest")?.as_str();
+    let sep = [" : ", " - "]
+        .iter()
+        .filter_map(|s| rest.find(s))
+        .min()
+        .unwrap_or(0);
+    let (head, message) = rest.split_at(sep);
+    Some(format!(
+        "{}{message}",
+        LOG_HEAD_FIELD_RE.replace_all(head, "[]")
+    ))
+}
 
 /// Render a log line that an infrastructure component repeats verbatim once,
 /// keeping its **last** emission. A statsd client with nothing listening
@@ -468,30 +496,26 @@ static CAPTURED_LOG_STAMP_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// Only timestamped log lines are eligible; repeated plain text (a data dump,
 /// an assertion table) is left alone.
 fn collapse_repeated_log_lines(lines: Vec<&str>) -> (Vec<&str>, usize) {
+    let keys: Vec<Option<String>> = lines.iter().map(|l| log_dedup_key(l)).collect();
     let mut last_seen: HashMap<&str, usize> = HashMap::new();
-    for (i, line) in lines.iter().enumerate() {
-        if let Some(rest) = CAPTURED_LOG_STAMP_RE
-            .captures(line)
-            .and_then(|c| c.name("rest"))
-        {
-            last_seen.insert(rest.as_str(), i);
+    for (i, key) in keys.iter().enumerate() {
+        if let Some(key) = key {
+            last_seen.insert(key.as_str(), i);
         }
     }
     let mut dropped = 0usize;
     let kept = lines
         .iter()
+        .zip(&keys)
         .enumerate()
-        .filter(|(i, line)| {
-            let repeat = CAPTURED_LOG_STAMP_RE
-                .captures(line)
-                .and_then(|c| c.name("rest"))
-                .is_some_and(|rest| last_seen.get(rest.as_str()) != Some(i));
+        .filter(|(i, (_, key))| {
+            let repeat = key.as_deref().is_some_and(|k| last_seen.get(k) != Some(i));
             if repeat {
                 dropped += 1;
             }
             !repeat
         })
-        .map(|(_, line)| *line)
+        .map(|(_, (line, _))| *line)
         .collect();
     (kept, dropped)
 }
@@ -1330,6 +1354,34 @@ Unconditional classes:
         assert!(savings >= 60.0, "expected >=60% savings, got {savings:.1}%");
     }
 
+    /// Spring Boot 3.4's console format stamps with a zone offset and pads the
+    /// thread name, which a request pool varies per emission
+    /// (`[o-auto-1-exec-1]`, `[-auto-1-exec-10]`). Usage review 2026-12-14: one
+    /// failing retrofit test carried the same `Request refused … 401` record
+    /// four times from four threads, and the 19 failures of one run spent 4.6k
+    /// of its 8.9k chars on them. Real lines.
+    #[test]
+    fn captured_output_collapses_a_record_repeated_across_threads() {
+        let stdout = "\
+2026-12-09T08:11:15.191+01:00  INFO 207625 --- [retrofit] [o-auto-1-exec-1] app.retrofit.auth.SecurityConfig         : Request refused: GET /api/auth/session -> 401 https://retrofit.app/problems/auth/unauthenticated principal=none
+2026-12-09T08:11:15.456+01:00  INFO 207625 --- [retrofit] [o-auto-1-exec-3] app.retrofit.auth.SecurityConfig         : Request refused: GET /api/auth/session -> 401 https://retrofit.app/problems/auth/unauthenticated principal=none
+2026-12-09T08:11:15.507+01:00  INFO 207625 --- [retrofit] [o-auto-1-exec-5] app.retrofit.auth.SecurityConfig         : Request refused: GET /api/auth/session -> 401 https://retrofit.app/problems/auth/unauthenticated principal=none
+2026-12-09T08:11:16.459+01:00  INFO 207625 --- [retrofit] [-auto-1-exec-10] app.retrofit.auth.SecurityConfig         : Request refused: GET /api/auth/session -> 401 https://retrofit.app/problems/auth/unauthenticated principal=none
+2026-12-09T08:11:16.460+01:00  INFO 207625 --- [retrofit] [-auto-1-exec-10] app.retrofit.auth.SecurityConfig         : Request refused: GET /api/triage/7 -> 401 https://retrofit.app/problems/auth/unauthenticated principal=none
+";
+        let out = super::combine_test_output(stdout, "", 2000).expect("captured output");
+        assert_eq!(
+            out.matches("/api/auth/session").count(),
+            1,
+            "the same record from four threads must render once:\n{out}"
+        );
+        assert!(
+            out.contains("/api/triage/7"),
+            "a different record was merged:\n{out}"
+        );
+        assert!(out.contains("repeated log lines omitted"), "{out}");
+    }
+
     /// The statsd exporter's UDP client logs a ~380-char WARN every time it
     /// cannot reach a collector — which, in a test JVM, is always. Measured
     /// over 2026-08-03..07 real traffic it was 8.5k chars, 10.1% of every
@@ -1391,6 +1443,26 @@ Caused by: io.micrometer.shaded.io.netty.channel.unix.Errors$NativeIoException: 
             out.contains("Company purge f57bfbe4"),
             "application log line lost:\n{out}"
         );
+    }
+
+    /// Logback's `%logger{36}` abbreviates the registry per its width, so auth
+    /// prints `i.m.statsd.StatsdMeterRegistry` where skiller prints
+    /// `i.micrometer.statsd.…`: usage review 2026-12-14 found the sender and
+    /// its `PortUnreachableException` header in 6 auth renders. Real lines.
+    #[test]
+    fn captured_output_drops_statsd_registry_under_every_logger_abbreviation() {
+        let stdout = "\
+10:03:50.760 [udp-epoll-2] WARN  i.m.statsd.StatsdMeterRegistry - Failed to send metrics to localhost/127.0.0.1:8125. Is the StatsD server running? Note that subsequent logs will be logged at debug level.
+java.net.PortUnreachableException: recvAddress(..) failed with error(-111): Connection refused
+10:03:50.761 [udp-epoll-3] WARN  i.m.s.StatsdMeterRegistry - Failed to send metrics to localhost/127.0.0.1:8125. Is the StatsD server running? Note that subsequent logs will be logged at debug level.
+10:03:51.004 [main] INFO  c.d.a.a.AssistantFeedbackFacade - Assistant feedback given | product=BOOST
+";
+        let out = super::combine_test_output(stdout, "", 2000).expect("captured output");
+        assert!(
+            !out.contains("StatsdMeterRegistry") && !out.contains("PortUnreachableException"),
+            "statsd registry noise survived:\n{out}"
+        );
+        assert!(out.contains("Assistant feedback given"), "{out}");
     }
 
     /// An application exception logged under its own record is the diagnosis
