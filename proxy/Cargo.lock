@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "rtk-engine"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "htmd",
  "regex",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "rtk-proxy"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "rtk-text"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "regex",
 ]
