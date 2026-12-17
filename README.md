@@ -93,7 +93,8 @@ rtk gain         # Token savings stats
 
 ```bash
 # 1. Install for your AI tool
-rtk init -g                     # Claude Code / Copilot (default)
+rtk init -g                     # In a terminal: a menu of agents, then a pipeline
+rtk init -g --agent claude      # Claude Code directly, no menu
 rtk init -g --gemini            # Gemini CLI
 rtk init -g --codex             # Codex (OpenAI)
 rtk init -g --agent cursor      # Cursor
@@ -446,9 +447,10 @@ The most effective way to use rtk. The hook transparently intercepts Bash comman
 ### Setup
 
 ```bash
-rtk init -g                 # Install hook + RTK.md (recommended)
+rtk init -g                 # Install hook + RTK.md (recommended; a terminal shows an agent menu)
+rtk init -g --agent claude  # Claude Code directly, no agent menu
 rtk init -g --opencode      # OpenCode plugin (instead of Claude Code)
-rtk init -g --auto-patch    # Non-interactive (CI/CD)
+rtk init -g --auto-patch    # Non-interactive (CI/CD); with no --agent it sets up Claude Code
 rtk init -g --hook-only     # Hook only, no RTK.md
 rtk init --show             # Verify installation
 ```
@@ -500,7 +502,7 @@ RTK supports 18 AI coding tools. Each integration rewrites shell commands to `rt
 
 | Tool | Install | Method |
 |------|---------|--------|
-| **Claude Code** | `rtk init -g` | PreToolUse hook (bash) |
+| **Claude Code** | `rtk init -g --agent claude` | PreToolUse hook (bash) |
 | **GitHub Copilot (VS Code)** | `rtk init -g --copilot` | PreToolUse hook — transparent rewrite |
 | **GitHub Copilot CLI** | `rtk init -g --copilot` | PreToolUse deny-with-suggestion (CLI limitation) |
 | **Cursor** | `rtk init -g --agent cursor` | preToolUse hook (hooks.json) |
