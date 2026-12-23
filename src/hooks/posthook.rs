@@ -138,7 +138,7 @@ fn process_with_config(event: &Value, config: &Config, pipeline: &Resolved) -> O
         return None;
     };
 
-    let composed = filter_and_compose(
+    let (composed, side_hint) = filter_and_compose(
         event,
         config,
         pipeline,
@@ -155,8 +155,13 @@ fn process_with_config(event: &Value, config: &Config, pipeline: &Resolved) -> O
         "hookEventName": POST_TOOL_USE_KEY,
         "updatedToolOutput": updated,
     });
-    if converted {
-        hook_output["additionalContext"] = json!(READ_CONVERSION_NOTE);
+    let notes: Vec<&str> = converted
+        .then_some(READ_CONVERSION_NOTE)
+        .into_iter()
+        .chain(side_hint.as_deref())
+        .collect();
+    if !notes.is_empty() {
+        hook_output["additionalContext"] = json!(notes.join("\n"));
     }
 
     track(
@@ -491,6 +496,7 @@ fn record_recovery(command: &str) {
 
 /// Chain + recall store + guard for a single content string.
 /// `None` = no matching rule, chain was a no-op, not smaller, or shadow.
+/// The second string is the recall hint when it must stay out of the text.
 #[allow(clippy::too_many_arguments)]
 fn filter_and_compose(
     event: &Value,
@@ -502,7 +508,7 @@ fn filter_and_compose(
     raw: &str,
     format: ContentFormat,
     duration_ms: u64,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     let applied = run_selected(
         pipeline,
         subject,
@@ -539,9 +545,9 @@ fn filter_and_compose(
     // FIRST, then guard — the hint can never push output above raw.
     let slug = format!("{}_{}", tool_name.to_lowercase(), basename_of(source));
     let hint = tee::posthook_tee_hint(config, raw, &slug);
-    let composed = match hint {
+    let composed = match &hint {
         Some(h) => format!("{filtered}\n{h}"),
-        None => filtered,
+        None => filtered.clone(),
     };
 
     if estimate_tokens(&composed) > estimate_tokens(raw) {
@@ -571,8 +577,18 @@ fn filter_and_compose(
         track(tool_name, format.as_str(), source, raw, raw, duration_ms);
         return None;
     }
+    // Fork: a hint on the last line breaks JSON. Claude Code saves a large MCP
+    // result to a file as returned here, and the agent's `json.load` of it
+    // failed on the hint, so it goes into `additionalContext` instead.
+    let still_json = format == ContentFormat::Json
+        && serde_json::from_str::<serde::de::IgnoredAny>(&filtered).is_ok();
+    let (text, side_hint) = if still_json {
+        (filtered, hint)
+    } else {
+        (composed, None)
+    };
     let ctx = MethodCtx::new(source);
-    Some(apply_terminal(composed, &ctx, subject, format))
+    Some((apply_terminal(text, &ctx, subject, format), side_hint))
 }
 
 /// WebSearch responses carry text as string elements inside a mixed
@@ -1416,6 +1432,67 @@ mod tests {
                 .expect(pointer);
             assert!(text.contains("[x400]"), "{tool}: {text}");
         }
+    }
+
+    /// Claude Code saves a large MCP result to a file as the hook returned it,
+    /// and agents then load that file with a JSON parser.
+    #[test]
+    fn test_json_mcp_output_stays_json_with_the_recall_hint_beside_it() {
+        let nodes: Vec<Value> = (0..20)
+            .map(|i| {
+                serde_json::json!({
+                    "self": format!("https://api.example.com/rest/api/3/issue/{i}"),
+                    "key": format!("DEV-{i}"),
+                })
+            })
+            .collect();
+        let raw = serde_json::json!({"issues": {"nodes": nodes}}).to_string();
+        let tee_dir = tempfile::tempdir().expect("tempdir");
+        let pipeline =
+            pipeline_from("[[hook.after_tool.mcp]]\nname = \"slim\"\nuse = [\"atlassian-slim\"]\n");
+
+        for (response, pointer) in [
+            (serde_json::json!(raw.clone()), ""),
+            (
+                serde_json::json!({"content": [{"type": "text", "text": raw.clone()}]}),
+                "/content/0/text",
+            ),
+        ] {
+            let event = mcp_event("mcp__claude_ai_Atlassian_MCP__search", response);
+            let out = run_with(&event, &tee_config(tee_dir.path()), &pipeline)
+                .expect("the slimmed result is smaller");
+            let parsed: Value = serde_json::from_str(&out).expect("valid json");
+            let hook = &parsed["hookSpecificOutput"];
+            let text = hook["updatedToolOutput"]
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .expect("text");
+            let slimmed: Value = serde_json::from_str(text).expect("the output is still JSON");
+            assert_eq!(slimmed["issues"]["nodes"][19]["key"], "DEV-19");
+            let hint = hook["additionalContext"].as_str().expect("recall hint");
+            assert!(hint.starts_with("[full output: "), "{hint}");
+        }
+    }
+
+    #[test]
+    fn test_text_mcp_output_keeps_the_recall_hint_as_its_last_line() {
+        let noisy = std::iter::repeat_n("repeated mcp line", 400)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tee_dir = tempfile::tempdir().expect("tempdir");
+        let event = mcp_event("mcp__linear__get_issue", serde_json::json!(noisy));
+        let out = run_with(&event, &tee_config(tee_dir.path()), &mcp_pipeline())
+            .expect("the deduplicated result is smaller");
+        let parsed: Value = serde_json::from_str(&out).expect("valid json");
+        let hook = &parsed["hookSpecificOutput"];
+        let text = hook["updatedToolOutput"].as_str().expect("text");
+        assert!(
+            text.lines()
+                .last()
+                .is_some_and(|l| l.starts_with("[full output: ")),
+            "{text}"
+        );
+        assert!(hook.get("additionalContext").is_none());
     }
 
     #[test]
