@@ -1,0 +1,32 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] -----------------------< com.example:skip-probe >-----------------------
+[INFO] Building skip-probe 1
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.5.0:resources (default-resources) @ skip-probe ---
+[INFO] skip non existing resourceDirectory /home/user/skip-probe/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.16.0:compile (default-compile) @ skip-probe ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 1 source file with javac [debug release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.5.0:testResources (default-testResources) @ skip-probe ---
+[INFO] skip non existing resourceDirectory /home/user/skip-probe/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ skip-probe ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 1 source file with javac [debug release 21] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.6.1:test (default-test) @ skip-probe ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.5.1:jar (default-jar) @ skip-probe ---
+[INFO] Building jar: /home/user/skip-probe/target/skip-probe-1.jar
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  0.725 s
+[INFO] Finished at: 2026-12-24T08:30:27+01:00
+[INFO] ------------------------------------------------------------------------

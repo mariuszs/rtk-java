@@ -4,9 +4,11 @@ expression: out
 ---
 == stdout alone ==
 [WARNING] No tests were executed!
+[INFO] BUILD SUCCESS
 
 == reports looked for, none found ==
 [WARNING] No tests were executed! (surefire detected no tests — check pom.xml)
+[INFO] BUILD SUCCESS
 -- reference line: false
 -- digest:
 (none)

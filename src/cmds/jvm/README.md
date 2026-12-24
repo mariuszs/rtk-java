@@ -49,6 +49,12 @@ frame class names against the Java `groupId` from `pom.xml`:
 2. Fallback: `<project>/<parent>/<groupId>`.
 3. Otherwise: no filtering — full stack traces are preserved.
 
+### Where reports are looked for
+
+`target/` of the working directory and of its direct child modules, plus the
+directory a failing plugin names (`See <dir> for the individual test
+results.`), which covers a module nested deeper (`-pl tools/plugin`).
+
 ### Scoped report reads
 
 Only this run's XML reports are parsed (`ReportScope`):
@@ -72,7 +78,11 @@ absent, rtk emits a diagnostic instead of the silent summary:
 
 ```
 [WARNING] No tests were executed! (surefire detected no tests — check pom.xml)
+[INFO] BUILD SUCCESS
 ```
+
+Tests skipped on request (`-DskipTests`, `-Dmaven.test.skip`) render as
+Surefire's own `[INFO] Tests are skipped.` and the verdict.
 
 ### Bypass
 

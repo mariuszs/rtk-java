@@ -30,8 +30,21 @@ static TESTS_RUN_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// The name may hold spaces: a parameter list (`test(Mojo, Path)`), a
+/// parameterized invocation (`test(String)[2] a b`), a Spock feature.
 static FAILURE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\[ERROR\]\s+(\S+\.\S+)\s+--\s+Time elapsed:.*<<<\s+(FAILURE|ERROR)!").unwrap()
+    Regex::new(r"^\[ERROR\]\s+(\S+\.\S.*?)\s+--\s+Time elapsed:.*<<<\s+(FAILURE|ERROR)!").unwrap()
+});
+
+/// A test Surefire lists under a failing class although it passed: the
+/// failure header's shape without the `<<<`.
+static PASSED_IN_FAILED_CLASS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[ERROR\]\s+\S+\.\S.*?\s+--\s+Time elapsed: [^<]*$").unwrap());
+
+/// Where Surefire/Failsafe wrote the reports of the module that failed:
+/// `See <dir> for the individual test results.` (`Please refer to` before 3.x).
+static REPORT_DIR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:See|Please refer to)\s+(\S.*?)\s+for the individual test results").unwrap()
 });
 
 /// Parse `Total time: <value>` from a Maven line already passed through
@@ -100,9 +113,8 @@ fn parse_counts(caps: &regex::Captures) -> TestSummary {
 /// both and return every directory that exists, so reactor and `-pl`
 /// runs from the repo root surface failure details.
 ///
-/// Walk depth is limited to 1 (direct child modules). Nested submodules
-/// are not discovered — run `rtk mvn` from the parent module dir for
-/// deeper structures.
+/// Walk depth is limited to 1 (direct child modules). A failing module
+/// below that is found through [`report_dirs`].
 fn discover_report_dirs(cwd: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut surefire: Vec<PathBuf> = Vec::new();
     let mut failsafe: Vec<PathBuf> = Vec::new();
@@ -151,18 +163,43 @@ fn discover_report_dirs(cwd: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (surefire, failsafe)
 }
 
-/// Module name for a report dir: first path component of `dir` relative to
-/// `cwd` ("services/target/surefire-reports" -> "services"); `None` for the
-/// root-level `target/` or when the dir is outside `cwd`.
+/// The report directories under `cwd` ([`discover_report_dirs`]) plus those
+/// the failing plugin named in `raw`, which the depth-1 walk misses for a
+/// nested module (`-pl tools/plugin`) or a build started with `-f`.
+fn report_dirs(cwd: &Path, raw: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut surefire, mut failsafe) = discover_report_dirs(cwd);
+    let clean = strip_ansi(raw);
+    for caps in REPORT_DIR_RE.captures_iter(&clean) {
+        let dir = PathBuf::from(caps.get(1).map_or("", |m| m.as_str()));
+        let dirs = if dir.ends_with("failsafe-reports") {
+            &mut failsafe
+        } else {
+            &mut surefire
+        };
+        // Resolved, so a directory named through a symlink is not read twice.
+        let Ok(resolved) = dir.canonicalize() else {
+            continue;
+        };
+        let known = |d: &PathBuf| d.canonicalize().is_ok_and(|d| d == resolved);
+        if resolved.is_dir() && !dirs.iter().any(known) {
+            dirs.push(dir);
+        }
+    }
+    (surefire, failsafe)
+}
+
+/// Module name for a report dir: the path of `dir` relative to `cwd`, down to
+/// its `target/` ("services/target/surefire-reports" -> "services",
+/// "tools/plugin/target/…" -> "tools/plugin"); `None` for the root-level
+/// `target/` or when the dir is outside `cwd`.
 fn module_for_dir(dir: &std::path::Path, cwd: &std::path::Path) -> Option<String> {
     let rel = dir.strip_prefix(cwd).ok()?;
-    let first = rel.components().next()?;
-    let name = first.as_os_str().to_str()?;
-    if name == "target" {
-        None
-    } else {
-        Some(name.to_string())
-    }
+    let parts: Vec<&str> = rel
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .take_while(|name| *name != Some("target"))
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Parse every report dir and merge results into one `SurefireResult`.
@@ -260,7 +297,7 @@ pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunCont
     };
     let reports = || {
         let scope = ReportScope::for_run(lookup.started_at, raw);
-        read_reports(&lookup.root, &scope, &ctx.app_packages)
+        read_reports(&lookup.root, raw, &scope, &ctx.app_packages)
     };
     match result {
         TestFilterResult::Delegated(text) => Enriched::plain(text),
@@ -292,14 +329,14 @@ pub(super) fn enrich_test_run(result: TestFilterResult, raw: &str, ctx: &RunCont
                 digest,
             }
         }
-        TestFilterResult::NoTests => {
+        TestFilterResult::NoTests(run) => {
+            if run.skipped {
+                return Enriched::plain(run.render(NO_TESTS_LINE));
+            }
             let (sf, fs) = reports();
             let (sf, fs) = (sf.as_ref(), fs.as_ref());
             if sf.is_none() && fs.is_none() {
-                return Enriched::plain(
-                    "[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)"
-                        .to_string(),
-                );
+                return Enriched::plain(run.render(NO_TESTS_HINT_LINE));
             }
             let digest = render_classes_digest(sf, fs, &PluginMarkers::default());
             Enriched {
@@ -341,14 +378,15 @@ pub(super) fn enrich_tests_part(
 /// Appended to a failed run's summary when no report of this run was found.
 const NO_REPORTS_WARNING: &str = "[WARNING] no XML reports under target/surefire-reports/";
 
-/// This run's Surefire and Failsafe reports under `root`, reactor modules
-/// included (depth-1 walk).
+/// This run's Surefire and Failsafe reports: those under `root`, reactor
+/// modules included, and those its stdout `raw` names.
 fn read_reports(
     root: &Path,
+    raw: &str,
     scope: &ReportScope,
     app_packages: &[String],
 ) -> (Option<SurefireResult>, Option<SurefireResult>) {
-    let (sf_dirs, fs_dirs) = discover_report_dirs(root);
+    let (sf_dirs, fs_dirs) = report_dirs(root, raw);
     let sf = collect_reports(&sf_dirs, scope, app_packages, root);
     let fs = collect_reports(&fs_dirs, scope, app_packages, root);
     // Class scoping matched nothing although the run announced classes: the
@@ -1379,8 +1417,8 @@ fn aggregate_line(counts: &TestSummary) -> String {
 pub(super) enum TestFilterResult {
     /// The run reached its test block and Surefire's `Results:` counts.
     Tests(TestRunOutcome),
-    /// The build succeeded without running a test.
-    NoTests,
+    /// The build ran no test and did not fail.
+    NoTests(NoTestsRun),
     /// The tests finished green and a later mojo failed the build: the run
     /// split per plugin as a multi-goal run is, which isolates that mojo.
     TestsThenMojoFailure(Box<MultiParts>),
@@ -1396,7 +1434,7 @@ impl TestFilterResult {
     pub(super) fn text(&self) -> String {
         match self {
             Self::Tests(outcome) => outcome.render_text(true),
-            Self::NoTests => NO_TESTS_LINE.to_string(),
+            Self::NoTests(run) => run.render(NO_TESTS_LINE),
             Self::TestsThenMojoFailure(parts) => compose_multi(parts),
             Self::Delegated(text) => text.clone(),
         }
@@ -1406,7 +1444,7 @@ impl TestFilterResult {
     pub(super) fn into_text(self) -> String {
         match self {
             Self::Tests(outcome) => outcome.render_text(true),
-            Self::NoTests => NO_TESTS_LINE.to_string(),
+            Self::NoTests(run) => run.render(NO_TESTS_LINE),
             Self::TestsThenMojoFailure(parts) => compose_multi(&parts),
             Self::Delegated(text) => text,
         }
@@ -1415,6 +1453,47 @@ impl TestFilterResult {
 
 /// Surefire's own line for a run that executed no test.
 const NO_TESTS_LINE: &str = "[WARNING] No tests were executed!";
+
+/// The same line for a run whose reports were looked for and not found.
+const NO_TESTS_HINT_LINE: &str =
+    "[WARNING] No tests were executed! (surefire detected no tests — check pom.xml)";
+
+/// Surefire's own line under `-DskipTests` / `-Dmaven.test.skip`.
+const TESTS_SKIPPED_LINE: &str = "[INFO] Tests are skipped.";
+
+/// What the stdout said about a run without tests.
+#[derive(Clone, Copy)]
+pub(super) struct NoTestsRun {
+    /// Surefire skipped them on request, so their absence is no warning.
+    skipped: bool,
+    /// Maven printed `BUILD SUCCESS` (`-q` prints no verdict).
+    succeeded: bool,
+}
+
+impl NoTestsRun {
+    fn read(clean: &str) -> Self {
+        Self {
+            skipped: clean.lines().any(|l| l.trim_end() == TESTS_SKIPPED_LINE),
+            succeeded: clean.contains("BUILD SUCCESS"),
+        }
+    }
+
+    /// The reason no test ran — `warning` unless they were skipped — and the
+    /// verdict: without it an `install -DskipTests` read as a build that did
+    /// nothing.
+    fn render(self, warning: &str) -> String {
+        let reason = if self.skipped {
+            TESTS_SKIPPED_LINE
+        } else {
+            warning
+        };
+        if self.succeeded {
+            format!("{reason}\n[INFO] BUILD SUCCESS")
+        } else {
+            reason.to_string()
+        }
+    }
+}
 
 /// A test run as the stdout reported it: per-plugin totals, the failures it
 /// printed, and what the render needs to label them.
@@ -1484,7 +1563,8 @@ impl TestRunOutcome {
         }
         for failure in &self.failures {
             // Maven's per-test coord form: `Class.method <<< FAILURE!`, [ERROR]-prefixed.
-            writeln!(result, "[ERROR]   {} <<< FAILURE!", failure.name).ok();
+            let name = truncate(&failure.name, MAX_LINE_LENGTH);
+            writeln!(result, "[ERROR]   {name} <<< FAILURE!").ok();
             // Same root-cause budget as the XML path's `stack_trace::process`: the
             // last `Caused by:`, or the header itself when there is no chain.
             let root = failure
@@ -1618,6 +1698,16 @@ pub(super) fn parse_test_run(output: &str, app_packages: &[String]) -> TestFilte
                     continue;
                 }
 
+                if PASSED_IN_FAILED_CLASS_RE.is_match(trimmed) {
+                    if let Some(f) = current_failure.take() {
+                        total_failures_seen += 1;
+                        if failures.len() < MAX_FAILURES_SHOWN {
+                            failures.push(f);
+                        }
+                    }
+                    continue;
+                }
+
                 // Per-plugin summary line inside the Testing block:
                 // "Tests run: N, Failures: N, Errors: N, Skipped: N" with no
                 // "-- in <class>" suffix. Priority over any later Summary-state
@@ -1737,7 +1827,7 @@ pub(super) fn parse_test_run(output: &str, app_packages: &[String]) -> TestFilte
                 return TestFilterResult::Delegated(block);
             }
         }
-        return TestFilterResult::NoTests;
+        return TestFilterResult::NoTests(NoTestsRun::read(&clean));
     }
 
     let counts = totals.combined();
@@ -2340,7 +2430,10 @@ mod tests {
     #[test]
     fn no_tests_uses_native_surefire_warning() {
         let out = filter_mvn_test("[INFO] Building my-project 1.0\n[INFO] BUILD SUCCESS\n");
-        assert_eq!(out, "[WARNING] No tests were executed!");
+        assert_eq!(
+            out,
+            "[WARNING] No tests were executed!\n[INFO] BUILD SUCCESS"
+        );
     }
 
     #[test]
@@ -2531,7 +2624,10 @@ mod tests {
         let out = filter_mvn_test(
             "[INFO] Building my-project 1.0\n[ERROR] plugin grumbled\n[INFO] BUILD SUCCESS\n",
         );
-        assert_eq!(out, "[WARNING] No tests were executed!");
+        assert_eq!(
+            out,
+            "[WARNING] No tests were executed!\n[INFO] BUILD SUCCESS"
+        );
     }
 
     #[test]
@@ -2601,7 +2697,145 @@ mod tests {
     fn test_no_test_section() {
         let input = "[INFO] Building my-project 1.0\n[INFO] BUILD SUCCESS\n";
         let output = filter_mvn_test(input);
-        assert_eq!(output, "[WARNING] No tests were executed!");
+        assert_eq!(
+            output,
+            "[WARNING] No tests were executed!\n[INFO] BUILD SUCCESS"
+        );
+    }
+
+    /// `install -DskipTests` rendered as "No tests were executed! … check
+    /// pom.xml" with no verdict; an agent then listed `~/.m2` to learn whether
+    /// the install had worked (2026-12-14, 89 of 120 such builds since
+    /// September). Real `mvn package -DskipTests` log.
+    #[test]
+    fn skipped_tests_keep_surefire_s_own_line_and_the_verdict() {
+        let raw = include_str!("../../../../tests/fixtures/mvn_package_skip_tests_raw.txt");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let expected = "[INFO] Tests are skipped.\n[INFO] BUILD SUCCESS";
+        assert_eq!(filter_mvn_test(raw), expected);
+        assert_eq!(render_test_run(raw, &run_in(tmp.path())).text, expected);
+    }
+
+    /// Real 2026-12-14 stubborn-contract run: the failing test takes two
+    /// parameters, and the space in `(GenerateTestsMojo, Path)` hid its
+    /// header — the render said `Errors: 1` and named nothing.
+    const NESTED_MODULE_PARAMS: &str =
+        include_str!("../../../../tests/fixtures/mvn_test_nested_module_params_slice_raw.txt");
+
+    #[test]
+    fn a_failing_test_with_a_space_in_its_name_is_reported() {
+        let out = filter_mvn_test(NESTED_MODULE_PARAMS);
+        assert!(
+            out.contains(
+                "GenerateTestsMojoIntegrationTests.shouldRegenerateTestsWhenTheGenerationFailedOnTheSameContracts(GenerateTestsMojo, Path) <<< FAILURE!"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("NoSuchFileException: "), "{out}");
+        assert!(
+            out.contains("GenerateTestsMojoIntegrationTests.java:158"),
+            "{out}"
+        );
+    }
+
+    /// Surefire lists the tests of a failing class that passed, tagged
+    /// `[ERROR]` like the failing one but without `<<<`.
+    #[test]
+    fn a_passing_test_of_a_failing_class_is_not_a_failure_detail() {
+        let out = filter_mvn_test(NESTED_MODULE_PARAMS);
+        for passed in [
+            "shouldGenerateTestsFromContracts",
+            "shouldKeepGeneratedTestsInTheTestSourcesWhenNothingChanged",
+        ] {
+            assert!(!out.contains(passed), "{passed} rendered:\n{out}");
+        }
+        let one_frame = "[INFO]  T E S T S\n[INFO] Running com.example.ATest\n\
+             [ERROR] com.example.ATest.fails(A, B) -- Time elapsed: 0.1 s <<< FAILURE!\n\
+             java.lang.AssertionError: boom\n\n\
+             [ERROR] com.example.ATest.passes(A, B) -- Time elapsed: 0.1 s\n\
+             [INFO] Results:\n\
+             [ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n\
+             [INFO] BUILD FAILURE\n";
+        let out = filter_mvn_test(one_frame);
+        assert!(out.contains("ATest.fails(A, B)"), "{out}");
+        assert!(!out.contains("ATest.passes"), "{out}");
+    }
+
+    /// The module sits two levels down (`tools/plugin`), below the depth-1
+    /// walk; Surefire names its report directory in the failure itself.
+    #[test]
+    fn reports_of_a_nested_module_are_found_where_surefire_names_them() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("tools/plugin/target/surefire-reports");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::copy(
+            "tests/fixtures/java/surefire-reports/TEST-com.example.FailingTest.xml",
+            dir.join("TEST-com.example.FailingTest.xml"),
+        )
+        .expect("copy");
+        let raw = surefire_stdout(
+            "surefire",
+            &[],
+            &[("com.example.FailingTest.shouldReturnUser", "boom")],
+            [2, 2, 0, 0],
+        );
+        for wording in ["See", "Please refer to"] {
+            let raw = format!(
+                "{raw}[ERROR] {wording} {} for the individual test results.\n",
+                dir.display()
+            );
+            let out = render_test_run(&raw, &run_in(tmp.path())).text;
+            // Only the XML knows this second failure.
+            assert!(out.contains("shouldHandleNull"), "{out}");
+            assert!(!out.contains("no XML reports"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_report_directory_is_read_once_when_surefire_names_it_too() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("target/surefire-reports");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let raw = format!(
+            "[ERROR] See {} for the individual test results.\n",
+            dir.display()
+        );
+        let (surefire, failsafe) = report_dirs(tmp.path(), &raw);
+        assert_eq!(surefire, vec![dir]);
+        assert!(failsafe.is_empty());
+    }
+
+    /// Read twice, it would list every failure twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_directory_named_through_a_symlink_is_read_once() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("real/target/surefire-reports");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("real"), &link).expect("symlink");
+        let raw = format!(
+            "[ERROR] See {}/target/surefire-reports for the individual test results.\n",
+            link.display()
+        );
+        let (surefire, _) = report_dirs(&tmp.path().join("real"), &raw);
+        assert_eq!(surefire, vec![dir]);
+    }
+
+    #[test]
+    fn module_name_is_the_path_down_to_its_target_directory() {
+        let cwd = Path::new("/w");
+        let module = |dir: &str| module_for_dir(Path::new(dir), cwd);
+        assert_eq!(module("/w/target/surefire-reports"), None);
+        assert_eq!(
+            module("/w/services/target/surefire-reports").as_deref(),
+            Some("services")
+        );
+        assert_eq!(
+            module("/w/tools/plugin/target/surefire-reports").as_deref(),
+            Some("tools/plugin")
+        );
+        assert_eq!(module("/elsewhere/target/surefire-reports"), None);
     }
 
     #[test]

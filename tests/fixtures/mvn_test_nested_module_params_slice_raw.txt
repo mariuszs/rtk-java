@@ -1,0 +1,64 @@
+[INFO] --- surefire:3.5.6:test (default-test) @ stubborn-contract-maven-plugin ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests
+2026-12-14T20:39:44.740+01:00  INFO  --- [           main] anonymous                                : Generating server tests source code for Spring Cloud Contract Verifier contract verification
+2026-12-14T20:39:44.763+01:00  INFO  --- [           main] anonymous                                : Will use contracts provided in the folder [/home/user/projects/stubborn-contract/stubborn-contract-tools/stubborn-contract-maven-plugin/src/test/projects/avro-contracts-properties/src/test/resources/contracts]
+2026-12-14T20:39:44.764+01:00  INFO  --- [           main] anonymous                                : Directory with contract is present at [/home/user/projects/stubborn-contract/stubborn-contract-tools/stubborn-contract-maven-plugin/src/test/projects/avro-contracts-properties/src/test/resources/contracts]
+[ERROR] Tests run: 5, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 4.431 s <<< FAILURE! -- in sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests
+[ERROR] sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.shouldGenerateTypedAvroAssertionsWhenTurnedOnInContractsProperties(GenerateTestsMojo) -- Time elapsed: 2.926 s
+[ERROR] sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.shouldRegenerateTestsWhenContractContentChanged(GenerateTestsMojo, Path) -- Time elapsed: 0.894 s
+[ERROR] sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.shouldGenerateTestsFromContracts(GenerateTestsMojo) -- Time elapsed: 0.297 s
+[ERROR] sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.shouldRegenerateTestsWhenTheGenerationFailedOnTheSameContracts(GenerateTestsMojo, Path) -- Time elapsed: 0.103 s <<< ERROR!
+java.nio.file.NoSuchFileException: /home/user/projects/stubborn-contract/stubborn-contract-tools/stubborn-contract-maven-plugin/src/test/projects/basic/target/generated-test-sources/contracts
+	at java.base/sun.nio.fs.UnixException.translateToIOException(UnixException.java:92)
+	at java.base/sun.nio.fs.UnixException.rethrowAsIOException(UnixException.java:106)
+	at java.base/sun.nio.fs.UnixException.rethrowAsIOException(UnixException.java:111)
+	at java.base/sun.nio.fs.UnixFileAttributeViews$Basic.readAttributes(UnixFileAttributeViews.java:55)
+	at java.base/sun.nio.fs.UnixFileSystemProvider.readAttributes(UnixFileSystemProvider.java:149)
+	at java.base/sun.nio.fs.LinuxFileSystemProvider.readAttributes(LinuxFileSystemProvider.java:99)
+	at java.base/java.nio.file.Files.readAttributes(Files.java:1851)
+	at java.base/java.nio.file.FileTreeWalker.getAttributes(FileTreeWalker.java:220)
+	at java.base/java.nio.file.FileTreeWalker.visit(FileTreeWalker.java:277)
+	at java.base/java.nio.file.FileTreeWalker.walk(FileTreeWalker.java:323)
+	at java.base/java.nio.file.FileTreeIterator.<init>(FileTreeIterator.java:71)
+	at java.base/java.nio.file.Files.walk(Files.java:3918)
+	at java.base/java.nio.file.Files.walk(Files.java:3973)
+	at sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.filesEndingWith(GenerateTestsMojoIntegrationTests.java:158)
+	at sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.shouldRegenerateTestsWhenTheGenerationFailedOnTheSameContracts(GenerateTestsMojoIntegrationTests.java:141)
+
+[ERROR] sh.stubborn.contract.maven.verifier.GenerateTestsMojoIntegrationTests.shouldKeepGeneratedTestsInTheTestSourcesWhenNothingChanged(GenerateTestsMojo) -- Time elapsed: 0.191 s
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Errors: 
+[ERROR]   GenerateTestsMojoIntegrationTests.shouldRegenerateTestsWhenTheGenerationFailedOnTheSameContracts:141->filesEndingWith:158 » NoSuchFile /home/user/projects/stubborn-contract/stubborn-contract-tools/stubborn-contract-maven-plugin/src/test/projects/basic/target/generated-test-sources/contracts
+[INFO] 
+[ERROR] Tests run: 5, Failures: 0, Errors: 1, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  10.170 s
+[INFO] Finished at: 2026-12-14T20:39:47+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project stubborn-contract-maven-plugin: 
+[ERROR] 
+[ERROR] See /home/user/projects/stubborn-contract/stubborn-contract-tools/stubborn-contract-maven-plugin/target/surefire-reports for the individual test results.
+[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+SLF4J(W): Class path contains multiple SLF4J providers.
+SLF4J(W): Found provider [ch.qos.logback.classic.spi.LogbackServiceProvider@3178219a]
+SLF4J(W): Found provider [org.slf4j.simple.SimpleServiceProvider@2d85fb64]
+SLF4J(W): See https://www.slf4j.org/codes.html#multiple_bindings for an explanation.
+SLF4J(I): Actual provider is of type [ch.qos.logback.classic.spi.LogbackServiceProvider@3178219a]
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
