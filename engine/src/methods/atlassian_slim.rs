@@ -12,6 +12,11 @@
 //! transcripts (7.72M → 4.36M chars; getJiraIssue −37.5%,
 //! createJiraIssue −45.1%, searchJiraIssuesUsingJql −46.6%).
 //!
+//! A create, edit or transition also answers with the issue's whole
+//! description: the text the agent has just sent, or one it did not ask for.
+//! Replacing it by its length takes 74% off what was left of those results
+//! (1.51M → 0.39M chars over 363 calls, 2026-12-14..24).
+//!
 //! Scope it to the Atlassian server in a rule — `self` is an ordinary field
 //! name elsewhere:
 //!
@@ -27,7 +32,16 @@ use crate::method::{CostClass, Method, MethodCtx, MethodInfo, Outcome, Produces,
 use serde_json::Value;
 
 /// Dropped at any depth.
-const NOISE_KEYS: &[&str] = &["self", "iconUrl", "avatarUrls", "expand"];
+const NOISE_KEYS: &[&str] = &["self", "iconUrl", "avatarUrls", "expand", "colorName"];
+
+/// Top-level copy of the call's own `jql`, `fields` and `maxResults`.
+const SEARCH_INPUTS_KEY: &str = "searchRefreshInputs";
+
+/// Tools that answer a write with the whole issue.
+const WRITE_TOOLS: &[&str] = &["createJiraIssue", "editJiraIssue", "transitionJiraIssue"];
+
+/// Longest description (chars) a write result keeps.
+const MAX_WRITTEN_DESCRIPTION: usize = 200;
 
 /// Fields that mark a top-level `context` object as Rovo's request envelope
 /// rather than data that happens to be called `context`.
@@ -53,7 +67,13 @@ impl Method for AtlassianSlim {
     }
 
     fn apply(&self, block: &Block, _ctx: &MethodCtx) -> Outcome {
-        match slim(block.text) {
+        let is_write = block
+            .origin
+            .tool
+            .as_deref()
+            .and_then(|tool| tool.rsplit("__").next())
+            .is_some_and(|tool| WRITE_TOOLS.contains(&tool));
+        match slim(block.text, is_write) {
             Some(out) => Outcome::Continue(out),
             None => Outcome::Skip,
         }
@@ -62,10 +82,14 @@ impl Method for AtlassianSlim {
 
 /// Returns `None` when the input is not JSON or carries none of the fields,
 /// so an untouched block keeps its original bytes.
-fn slim(input: &str) -> Option<String> {
+fn slim(input: &str, is_write: bool) -> Option<String> {
     let mut value: Value = serde_json::from_str(input.trim()).ok()?;
     let mut dropped = drop_envelope(&mut value);
+    dropped |= drop_search_inputs(&mut value);
     dropped |= drop_noise(&mut value);
+    if is_write {
+        dropped |= drop_written_descriptions(&mut value);
+    }
     if !dropped {
         return None;
     }
@@ -81,6 +105,40 @@ fn drop_envelope(value: &mut Value) -> bool {
         .and_then(Value::as_object)
         .is_some_and(|ctx| ENVELOPE_MARKERS.iter().any(|k| ctx.contains_key(*k)));
     is_envelope && obj.shift_remove("context").is_some()
+}
+
+fn drop_search_inputs(value: &mut Value) -> bool {
+    value
+        .as_object_mut()
+        .is_some_and(|obj| obj.shift_remove(SEARCH_INPUTS_KEY).is_some())
+}
+
+/// Replaces the description with `descriptionLength`. A new key rather than a
+/// note under `description`, which an agent could take for the ticket's text
+/// and write back.
+fn drop_written_descriptions(value: &mut Value) -> bool {
+    let Some(nodes) = value
+        .pointer_mut("/issues/nodes")
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut dropped = false;
+    for node in nodes {
+        let Some(fields) = node.get_mut("fields").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let length = fields
+            .get("description")
+            .and_then(Value::as_str)
+            .map_or(0, |text| text.chars().count());
+        if length > MAX_WRITTEN_DESCRIPTION {
+            fields.shift_remove("description");
+            fields.insert("descriptionLength".to_string(), length.into());
+            dropped = true;
+        }
+    }
+    dropped
 }
 
 fn drop_noise(value: &mut Value) -> bool {
@@ -104,6 +162,7 @@ fn drop_noise(value: &mut Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::Origin;
 
     fn ctx() -> MethodCtx<'static> {
         MethodCtx { source: "mcp" }
@@ -194,6 +253,69 @@ mod tests {
     fn test_non_json_skips() {
         assert_eq!(run("Issue DEV-1 created"), Outcome::Skip);
         assert_eq!(run(""), Outcome::Skip);
+    }
+
+    fn run_tool(tool: &str, text: &str) -> Outcome {
+        let origin = Origin {
+            tool: Some(tool.to_string()),
+            ..Origin::default()
+        };
+        let mut block = crate::testutil::block(text, ContentFormat::Json);
+        block.origin = &origin;
+        AtlassianSlim.apply(&block, &ctx())
+    }
+
+    fn with_description(description: &str) -> String {
+        serde_json::json!({"issues": {"nodes": [{
+            "key": "DEV-1",
+            "fields": {"summary": "Revoke tokens", "description": description},
+        }]}})
+        .to_string()
+    }
+
+    #[test]
+    fn test_write_result_does_not_repeat_the_description() {
+        let raw = with_description(&"ż".repeat(900));
+        for tool in ["createJiraIssue", "editJiraIssue", "transitionJiraIssue"] {
+            let tool = format!("mcp__claude_ai_Atlassian_MCP__{tool}");
+            assert_eq!(
+                run_tool(&tool, &raw),
+                Outcome::Continue(
+                    r#"{"issues":{"nodes":[{"key":"DEV-1","fields":{"summary":"Revoke tokens","descriptionLength":900}}]}}"#
+                        .to_string()
+                ),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_read_result_keeps_the_description() {
+        let raw = with_description(&"x".repeat(900));
+        for tool in ["getJiraIssue", "searchJiraIssuesUsingJql"] {
+            let tool = format!("mcp__claude_ai_Atlassian_MCP__{tool}");
+            assert_eq!(run_tool(&tool, &raw), Outcome::Skip, "{tool}");
+        }
+    }
+
+    #[test]
+    fn test_write_result_keeps_a_short_or_missing_description() {
+        let tool = "mcp__claude_ai_Atlassian_MCP__editJiraIssue";
+        assert_eq!(run_tool(tool, &with_description("Short.")), Outcome::Skip);
+        let null = r#"{"issues":{"nodes":[{"fields":{"description":null}}]}}"#;
+        assert_eq!(run_tool(tool, null), Outcome::Skip);
+    }
+
+    #[test]
+    fn test_drops_the_repeated_search_inputs_and_status_colour() {
+        let raw = r#"{"issues":{"nodes":[{"key":"DEV-1","fields":{"status":{"name":"Backlog","statusCategory":{"key":"new","colorName":"blue-gray"}}}}]},"searchRefreshInputs":{"jql":"project = DEV","maxResults":20}}"#;
+        assert_eq!(
+            run(raw),
+            Outcome::Continue(
+                r#"{"issues":{"nodes":[{"key":"DEV-1","fields":{"status":{"name":"Backlog","statusCategory":{"key":"new"}}}}]}}"#
+                    .to_string()
+            )
+        );
     }
 
     #[test]
