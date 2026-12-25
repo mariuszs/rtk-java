@@ -155,31 +155,35 @@ const MAX_MESSAGE_LINES: usize = 16;
 /// `MAX_MESSAGE_LINES`. A 200-char cut over the whole text kept the first
 /// line of an ArchUnit violation list and nothing of the list.
 fn truncate_lines(text: &str, first: fn(&str) -> String) -> String {
-    cap_lines(text, first).join("\n")
+    let lines = cap_lines(text, first).into_iter().map(|line| line.text);
+    lines.collect::<Vec<_>>().join("\n")
 }
 
-fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let lines = start_at_the_difference(&lines);
-    let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
-    let capped = |(i, line): (usize, &&str)| {
-        if i == 0 {
-            first(line)
-        } else {
-            truncate_line(line)
-        }
-    };
+fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<Line> {
+    let thrown: Vec<&str> = text.lines().collect();
+    let lines: Vec<Line> = start_at_the_difference(&thrown)
+        .iter()
+        .zip(&thrown)
+        .enumerate()
+        .map(|(i, (line, thrown))| {
+            let cut = if i == 0 { first } else { truncate_line };
+            Line {
+                text: cut(line),
+                thrown: thrown.to_string(),
+            }
+        })
+        .collect();
     if lines.len() <= MAX_MESSAGE_LINES {
-        return lines.iter().enumerate().map(capped).collect::<Vec<_>>();
+        return lines;
     }
-    if let Some(out) = elide_shared_sides(&lines, first) {
+    if let Some(out) = elide_shared_sides(&lines) {
         return out;
     }
     let half = MAX_MESSAGE_LINES / 2;
     let tail_start = lines.len() - half;
-    let mut out: Vec<String> = lines[..half].iter().enumerate().map(capped).collect();
-    out.push(format!("... ({} lines elided)", tail_start - half));
-    out.extend(lines[tail_start..].iter().map(|l| truncate_line(l)));
+    let mut out = lines[..half].to_vec();
+    out.push(format!("... ({} lines elided)", tail_start - half).into());
+    out.extend_from_slice(&lines[tail_start..]);
     out
 }
 
@@ -192,50 +196,48 @@ fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<String> {
 /// in the elided middle. The lines the sides share at either end go instead,
 /// and each side keeps where it differs. `None` when the message has no such
 /// pair, or the sides share nothing.
-fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<String>> {
-    let (want, got) = sides(lines)?;
+fn elide_shared_sides(lines: &[Line]) -> Option<Vec<Line>> {
+    let thrown: Vec<&str> = lines.iter().map(|line| line.thrown.as_str()).collect();
+    let (want, got) = sides(&thrown)?;
     let (expected, but_was, end) = (want.start - 1, want.end, got.end);
-    let (want, got) = (&lines[want], &lines[got]);
-    let prefix = want.iter().zip(got).take_while(|(a, b)| a == b).count();
-    let room = want.len().min(got.len()) - prefix;
-    let suffix = want
-        .iter()
-        .rev()
-        .zip(got.iter().rev())
-        .take(room)
-        .take_while(|(a, b)| a == b)
-        .count();
+    let same = |(a, b): &(&&str, &&str)| a == b;
+    let (a, b) = (&thrown[want.clone()], &thrown[got.clone()]);
+    let prefix = a.iter().zip(b).take_while(same).count();
+    let room = a.len().min(b.len()) - prefix;
+    let ends = a.iter().rev().zip(b.iter().rev());
+    let suffix = ends.take(room).take_while(same).count();
     if prefix + suffix == 0 {
         return None;
     }
 
-    let capped = |out: &mut Vec<String>, lines: &[&str]| {
+    let elided = |lines: usize, which: &str| format!("... ({lines} {which}lines elided)").into();
+    let capped = |out: &mut Vec<Line>, lines: &[Line]| {
         let half = MAX_MESSAGE_LINES / 4;
         if lines.len() <= 2 * half {
-            out.extend(lines.iter().map(|l| truncate_line(l)));
+            out.extend_from_slice(lines);
         } else {
-            out.extend(lines[..half].iter().map(|l| truncate_line(l)));
-            out.push(format!("... ({} lines elided)", lines.len() - 2 * half));
-            out.extend(lines[lines.len() - half..].iter().map(|l| truncate_line(l)));
+            out.extend_from_slice(&lines[..half]);
+            out.push(elided(lines.len() - 2 * half, ""));
+            out.extend_from_slice(&lines[lines.len() - half..]);
         }
     };
-    let side = |out: &mut Vec<String>, side: &[&str]| {
+    let side = |out: &mut Vec<Line>, side: &[Line]| {
         if prefix > 0 {
-            out.push(format!("... ({prefix} identical lines elided)"));
+            out.push(elided(prefix, "identical "));
         }
         capped(out, &side[prefix..side.len() - suffix]);
         if suffix > 0 {
-            out.push(format!("... ({suffix} identical lines elided)"));
+            out.push(elided(suffix, "identical "));
         }
     };
-    let mut out = vec![first(lines[0])];
+    let mut out = vec![lines[0].clone()];
     if expected > 0 {
         capped(&mut out, &lines[1..expected]);
-        out.push(truncate_line(lines[expected]));
+        out.push(lines[expected].clone());
     }
-    side(&mut out, want);
-    out.push(lines[but_was].to_string());
-    side(&mut out, got);
+    side(&mut out, &lines[want]);
+    out.push(lines[but_was].clone());
+    side(&mut out, &lines[got]);
     capped(&mut out, &lines[end..]);
     Some(out)
 }
@@ -266,31 +268,6 @@ fn sides(lines: &[&str]) -> Option<(Range<usize>, Range<usize>)> {
 
 /// Characters shown of what two lines share before they differ.
 const SHARED_BEFORE_DIFFERENCE: usize = 40;
-
-/// What stands, after their number, where the characters two lines share are left out.
-const LEFT_OUT: &str = " identical characters elided) ";
-
-/// Whether `line` leaves out the characters it shares with the one it is
-/// compared with.
-pub(crate) fn leaves_out_shared(line: &str) -> bool {
-    line.contains(LEFT_OUT)
-}
-
-/// Whether `shown`, which leaves out the characters it shares with another
-/// line, was made from `line`, wherever that is indented: leaving out as many
-/// of `line`, and cutting what remains as a line of a message or as the root
-/// cause's, gives `shown`, whose own indentation the cut counted. Where a cut
-/// was made, its text does not tell: a value may have a ` ... ` of its own.
-pub(crate) fn starts_later(shown: &str, line: &str) -> bool {
-    let whole = || {
-        let (before, _) = shown.split_once(LEFT_OUT)?;
-        let (label, left_out) = before.rsplit_once("... (")?;
-        let value = line.trim_start().strip_prefix(label.trim_start())?;
-        let (from, _) = value.char_indices().nth(left_out.parse().ok()?)?;
-        Some(format!("{before}{LEFT_OUT}{}", &value[from..]))
-    };
-    whole().is_some_and(|line| truncate_line(&line) == shown || truncate_root_line(&line) == shown)
-}
 
 /// The lines of a message, two that are compared starting shortly before they
 /// differ when a cut of both at `MAX_HEADER_LENGTH` would not show where.
@@ -327,7 +304,7 @@ fn start_at_the_difference<'a>(lines: &[&'a str]) -> Vec<Cow<'a, str>> {
         let shared = || want_value.chars().zip(got_value.chars());
         let same = shared().take_while(|(a, b)| a == b).count();
         let left_out = same.saturating_sub(SHARED_BEFORE_DIFFERENCE);
-        let marker = format!("... ({left_out}{LEFT_OUT}");
+        let marker = format!("... ({left_out} identical characters elided) ");
         let cut = |line: &str| line.chars().count() > MAX_HEADER_LENGTH;
         let label = want_label.chars().count().max(got_label.chars().count());
         let shown = label + same + SHARED_BEFORE_DIFFERENCE <= MAX_HEADER_LENGTH;
@@ -553,7 +530,7 @@ fn add_frames(
     max_app_frames: Option<usize>,
 ) {
     if app_packages.is_empty() {
-        output.extend(frames.iter().cloned().map(Entry::Frame));
+        output.extend(frames.iter().cloned().map(Line::from).map(Entry::Frame));
         return;
     }
 
@@ -585,7 +562,7 @@ fn add_frames(
             let is_frame = frame.trim_start().starts_with("at ");
             top = if is_frame { top - 1 } else { 0 };
             if is_frame && !app {
-                output.push(Entry::Frame(frame.clone()));
+                output.push(Entry::Frame(frame.clone().into()));
             }
         }
         if output.len() > before {
@@ -596,9 +573,12 @@ fn add_frames(
                 framework_count = 0;
             }
             if structural {
-                output.push(Entry::Frame(truncate_header(frame)));
+                output.push(Entry::Frame(Line {
+                    text: truncate_header(frame),
+                    thrown: frame.clone(),
+                }));
             } else if max_app_frames.is_none_or(|cap| app_count < cap) {
-                output.push(Entry::Frame(frame.clone()));
+                output.push(Entry::Frame(frame.clone().into()));
                 app_count += 1;
             }
         } else {
@@ -623,8 +603,6 @@ fn add_frames(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trace {
     entries: Vec<Entry>,
-    /// See [`Trace::root_cause_line`].
-    root_cause: Option<String>,
 }
 
 /// What a line of a compacted [`Trace`] is.
@@ -648,18 +626,36 @@ pub(crate) enum Part {
     Omitted,
 }
 
+/// A line of a compacted [`Trace`] and the one of the raw trace it was made
+/// from, which it has cut or, where two values are compared, from their
+/// difference on. The two are the same for any other, a marker included.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Line {
+    pub(crate) text: String,
+    pub(crate) thrown: String,
+}
+
+impl From<String> for Line {
+    fn from(text: String) -> Line {
+        Line {
+            thrown: text.clone(),
+            text,
+        }
+    }
+}
+
 /// One unit of the hard cap: a header stays whole with its message.
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
     Header {
         /// The first line as kept; when `cut`, the renderer marks the tail it
         /// lost with `...`.
-        line: String,
+        line: Line,
         cut: bool,
         cause: bool,
-        message: Vec<String>,
+        message: Vec<Line>,
     },
-    Frame(String),
+    Frame(Line),
     FramesOmitted(usize),
     FramesRepeated {
         frames: usize,
@@ -687,21 +683,21 @@ impl Entry {
             } => {
                 let part = if *cause { Part::Cause } else { Part::Header };
                 let line = if *cut {
-                    Cow::Owned(format!("{line}..."))
+                    Cow::Owned(format!("{}...", line.text))
                 } else {
-                    Cow::Borrowed(line.as_str())
+                    Cow::Borrowed(line.text.as_str())
                 };
                 out.push((part, line));
                 out.extend(message.iter().map(|l| {
-                    let part = if is_message_elision(l) {
+                    let part = if is_message_elision(&l.text) {
                         Part::MessageElision
                     } else {
                         Part::Message
                     };
-                    (part, Cow::Borrowed(l.as_str()))
+                    (part, Cow::Borrowed(l.text.as_str()))
                 }));
             }
-            Entry::Frame(line) => out.push((Part::Frame, Cow::Borrowed(line.as_str()))),
+            Entry::Frame(line) => out.push((Part::Frame, Cow::Borrowed(line.text.as_str()))),
             Entry::FramesOmitted(n) => out.push((
                 Part::Omitted,
                 Cow::Owned(format!("\t... {n} framework frames omitted")),
@@ -727,6 +723,19 @@ impl Entry {
 }
 
 impl Trace {
+    /// The lines it has of the raw trace, in order, with the markers that stand
+    /// in a message among them.
+    pub(crate) fn kept(&self) -> impl Iterator<Item = &Line> {
+        self.entries.iter().flat_map(|entry| {
+            let (line, message): (Option<&Line>, &[Line]) = match entry {
+                Entry::Header { line, message, .. } => (Some(line), message),
+                Entry::Frame(line) => (Some(line), &[]),
+                _ => (None, &[]),
+            };
+            line.into_iter().chain(message)
+        })
+    }
+
     /// The rendered lines in order, each with the part of the trace it is.
     pub(crate) fn lines(&self) -> Vec<(Part, Cow<'_, str>)> {
         let mut out = Vec::new();
@@ -736,31 +745,19 @@ impl Trace {
         out
     }
 
-    /// The `Caused by:` line of the root cause as it was thrown, which the
-    /// trace may have cut, or without what the value in it shares with the one
-    /// it is compared with.
-    pub(crate) fn root_cause_line(&self) -> Option<&str> {
-        self.root_cause.as_deref()
-    }
-
-    /// The top exception's header and message lines as text, without the
-    /// markers rtk put in them: the header line without the `...` a cut left
-    /// on it, the message elision markers left out. A cut header is then a
-    /// prefix of what the exception said.
-    pub(crate) fn header_text(&self) -> Vec<&str> {
+    /// The top exception's header and message lines, without the markers rtk
+    /// put in them: the header line without the `...` a cut left on it, the
+    /// message elision markers left out. A cut header is then a prefix of what
+    /// the exception said.
+    pub(crate) fn header_lines(&self) -> Vec<&Line> {
         match self.entries.first() {
             Some(Entry::Header {
                 line,
                 cause: false,
                 message,
                 ..
-            }) => std::iter::once(line.as_str())
-                .chain(
-                    message
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|l| !is_message_elision(l)),
-                )
+            }) => std::iter::once(line)
+                .chain(message.iter().filter(|l| !is_message_elision(&l.text)))
                 .collect(),
             _ => Vec::new(),
         }
@@ -807,21 +804,12 @@ pub(crate) fn process(raw: &str, app_packages: &[String], max_lines: usize) -> O
         out = apply_hard_cap(out, segments.len(), root_idx, max_lines);
     }
 
-    let line = root.header.lines().next().unwrap_or_default().trim();
-    Some(Trace {
-        entries: out,
-        root_cause: (!wrappers.is_empty()).then(|| line.to_string()),
-    })
+    Some(Trace { entries: out })
 }
 
 /// The root cause's header, with its message capped line by line.
 fn root_header(header: &str, cause: bool) -> Entry {
-    let lines = if header.contains('\n') {
-        cap_lines(header, truncate_root_line)
-    } else {
-        vec![truncate_root_line(header)]
-    };
-    let mut lines = lines.into_iter();
+    let mut lines = cap_lines(header, truncate_root_line).into_iter();
     Entry::Header {
         line: lines.next().unwrap_or_default(),
         cut: false,
@@ -836,9 +824,13 @@ fn root_header(header: &str, cause: bool) -> Entry {
 /// Mongo failure — and the root cause further down is the part that is read.
 fn push_wrapper_header(out: &mut Vec<Entry>, header: &str, cause: bool) {
     let mut lines = header.lines();
-    let (line, cut) = cut_line(lines.next().unwrap_or_default());
+    let thrown = lines.next().unwrap_or_default();
+    let (text, cut) = cut_line(thrown);
     out.push(Entry::Header {
-        line,
+        line: Line {
+            text,
+            thrown: thrown.to_string(),
+        },
         cut,
         cause,
         message: Vec::new(),
@@ -852,14 +844,11 @@ fn push_wrapper_header(out: &mut Vec<Entry>, header: &str, cause: bool) {
 pub(crate) fn wrapper_header(header: &str) -> Vec<String> {
     let mut out = Vec::new();
     push_wrapper_header(&mut out, header, false);
-    Trace {
-        entries: out,
-        root_cause: None,
-    }
-    .lines()
-    .into_iter()
-    .map(|(_, l)| l.into_owned())
-    .collect()
+    Trace { entries: out }
+        .lines()
+        .into_iter()
+        .map(|(_, l)| l.into_owned())
+        .collect()
 }
 
 /// Lines `out` renders to.
@@ -1240,47 +1229,49 @@ mod tests {
     }
 
     #[test]
-    fn a_root_cause_is_at_hand_as_it_was_thrown() {
-        let top = "a.A: top\n\tat a.A.m(A.java:1)";
-        let cause = format!("Caused by: b.B: {}", "x".repeat(700));
-        let root_cause = |trace: &str| {
-            let trace = super::process(trace, &pkgs("a"), 50).expect("non-empty trace");
-            trace.root_cause_line().map(str::to_string)
-        };
-        let whole = format!("{top}\n{cause} \nmore\n\tat b.B.m(B.java:2)");
-        assert_eq!(root_cause(&whole), Some(cause));
-        assert_eq!(root_cause(top), None, "nothing wraps it");
+    fn each_line_kept_is_at_hand_as_it_was_thrown() {
+        let long = |name: &str| format!("{name}: {}", "and more, ".repeat(70));
+        let raw = [
+            long("a.A"),
+            "\tat a.A.m(A.java:1)".into(),
+            "\tSuppressed: c.C: no".into(),
+            long("\tCaused by: d.D"),
+            long("Caused by: b.B"),
+            long("Caused by: r.R"),
+            format!("expected: {}1 ", "s".repeat(300)),
+            format!(" but was: {}2", "s".repeat(300)),
+            "\tat a.A.r(A.java:2)".into(),
+        ];
+        let trace = super::process(&raw.join("\n"), &pkgs("a"), 50).expect("non-empty trace");
+        let kept: Vec<&Line> = trace.kept().collect();
+        let thrown: Vec<&str> = kept.iter().map(|line| line.thrown.as_str()).collect();
+        assert_eq!(thrown, raw);
+        let same = kept.iter().filter(|line| line.text == line.thrown);
+        assert_eq!(same.count(), 3, "the frames and the short line: {trace}");
+
+        // What the trace leaves out is not among them: frames, lines of a message, causes.
+        let lines: Vec<String> = (0..40).map(|i| format!("line {i}")).collect();
+        let chain: String = (0..60).map(|i| format!("Caused by: b.B: {i}\n")).collect();
+        let raw = format!(
+            "a.A: top\n\tat b.B.m(B.java:1)\n{chain}Caused by: r.R: root\n{}",
+            lines.join("\n")
+        );
+        let trace = super::process(&raw, &pkgs("a"), 50).expect("non-empty trace");
+        let thrown: Vec<&str> = trace.kept().map(|line| line.thrown.as_str()).collect();
+        assert_eq!(thrown[..3], ["a.A: top", "Caused by: r.R: root", "line 0"]);
+        assert_eq!(thrown.last(), Some(&"line 39"));
+        assert_eq!(thrown.len(), 2 + MAX_MESSAGE_LINES);
     }
 
     #[test]
-    fn knows_the_line_that_one_starting_later_was_made_from() {
-        let long = " and more".repeat(100);
-        // The value is whole, or cut: at its end, or, on the first line, in its middle.
-        for rest in ["", long.as_str()] {
-            // On the first line, on one of its own, under its label.
-            for (want, got) in [
-                ("Caused by: X: expected: ", "\n but was: "),
-                ("\nexpected: ", "\n but was: "),
-                ("\nexpected:\n  ", "\n but was:\n  "),
-            ] {
-                let message = |value: &str| {
-                    let same = "same ".repeat(60);
-                    format!("{want}{same}{value}{rest}{got}{same}, {value}{rest}")
-                };
-                let (made, other) = (message("a ... b"), message("a ... c"));
-                let shown = truncate_lines(&made, truncate_root_line);
-                let lines = shown.lines().zip(made.lines().zip(other.lines()));
-                let mut later = 0;
-                for (shown, (line, other)) in lines.filter(|(shown, _)| leaves_out_shared(shown)) {
-                    later += 1;
-                    assert!(starts_later(shown, line), "{shown}");
-                    assert!(starts_later(shown, line.trim()), "{shown}");
-                    assert!(!starts_later(shown, other), "{shown}");
-                    assert!(!starts_later(shown, &line.trim()[1..]), "{shown}");
-                }
-                assert_eq!(later, 2, "{shown}");
-            }
-        }
+    fn lines_alike_up_to_their_cut_are_not_called_identical() {
+        let same = "s".repeat(250);
+        let rest: String = (0..20).map(|i| format!("\n  {i}")).collect();
+        // Of blocks of another length no line is held against the one at its place.
+        let out = truncate_header(&format!(
+            "\nexpected:\n  {same}A{rest}\n but was:\n  {same}B{rest}\n  20"
+        ));
+        assert!(!out.contains("identical"), "{out}");
     }
 
     #[test]
@@ -1874,14 +1865,11 @@ mod tests {
     }
 
     fn rendered(entries: Vec<Entry>) -> Vec<String> {
-        Trace {
-            entries,
-            root_cause: None,
-        }
-        .lines()
-        .into_iter()
-        .map(|(_, l)| l.into_owned())
-        .collect()
+        Trace { entries }
+            .lines()
+            .into_iter()
+            .map(|(_, l)| l.into_owned())
+            .collect()
     }
 
     #[test]

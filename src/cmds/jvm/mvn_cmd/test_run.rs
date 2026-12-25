@@ -3,7 +3,7 @@
 //! [`render_test_run`] is the entry both test runners share.
 
 use super::*;
-use crate::cmds::jvm::stack_trace::{Part, Trace};
+use crate::cmds::jvm::stack_trace::{Line, Part, Trace};
 
 const MAX_FAILURES_PER_SOURCE: usize = 10;
 
@@ -936,7 +936,7 @@ fn render_trace(out: &mut String, f: &TestFailure) {
     let header = f
         .stack_trace
         .as_ref()
-        .map(Trace::header_text)
+        .map(Trace::header_lines)
         .unwrap_or_default();
     let skip = if header_len > 0 && header_duplicates_label(&header, f) {
         header_len
@@ -954,24 +954,21 @@ fn render_captured_output(out: &mut String, f: &TestFailure, captured_cap: Optio
     // Cause headers the trace has. When a Spring context fails the framework
     // *logs* the same chain into `<system-out>`, so the report carries it
     // twice — once in `<failure>` (rendered below, elided) and once verbatim
-    // in the captured block. Only repeats of the same cause are dropped: a
-    // captured chain that says something the trace does not is the reason the
-    // block is shown at all.
-    let lines = f.stack_trace.as_ref().map(Trace::lines).unwrap_or_default();
-    let trace_causes: HashSet<&str> = lines
-        .iter()
-        .map(|(part, line)| (part, line.trim()))
-        // A nested cause sits in a `Suppressed:` block, among the frames.
-        .filter(|(part, t)| {
-            **part == Part::Cause || **part == Part::Frame && t.starts_with("Caused by:")
-        })
-        .map(|(_, t)| t)
+    // in the captured block: four such causes were 2.3k of a 5.6k-char render
+    // of auth (2026-09-17 `CustomFieldPersistenceTest`). Only repeats of the
+    // same cause are dropped: a captured chain that says something the trace
+    // does not is the reason the block is shown at all. They are compared as
+    // they were thrown, since the trace may have them cut, and the cause of
+    // another failure may differ past the cut alone.
+    let lines = f.stack_trace.iter().flat_map(Trace::kept);
+    let causes: HashSet<&str> = lines
+        .map(|line| line.thrown.trim())
+        .filter(|line| line.starts_with("Caused by:"))
         .collect();
-    let root_cause = f.stack_trace.as_ref().and_then(Trace::root_cause_line);
     if let Some(output) = f.test_output.as_deref().filter(|s| !s.is_empty()) {
         let kept: Vec<&str> = output
             .lines()
-            .filter(|l| !repeats_a_trace_cause(l, &trace_causes, root_cause))
+            .filter(|l| !causes.contains(l.trim()))
             .collect();
         // Dropping the repeats can empty the block; a bare header would then
         // read as "the test logged nothing", which is not what happened.
@@ -989,54 +986,6 @@ fn render_captured_output(out: &mut String, f: &TestFailure, captured_cap: Optio
     }
 }
 
-/// True when a captured-output line is the same cause a line of the trace
-/// below renders.
-///
-/// Exact matching alone could never catch the common case: the trace's copy
-/// comes through `truncate_header` at 200 chars while the framework logs the
-/// message whole, so the two differ by a `...` suffix and everything past it.
-/// A real 2026-09-17 auth run (`CustomFieldPersistenceTest`) spent 2.3k of a
-/// 5.6k-char render on four such near-duplicates. The trace's copy is the one
-/// kept: it is the one rtk's truncation policy is applied to, and the root
-/// cause there already gets the wider two-ended budget.
-///
-/// `root_cause` is the root's line as it was thrown. One that compares two
-/// values may be in the trace only from where they differ: what stands before
-/// that, another cause of the type may have as well, and the values of two
-/// records may differ in what the trace leaves out alone.
-fn repeats_a_trace_cause(
-    line: &str,
-    trace_causes: &HashSet<&str>,
-    root_cause: Option<&str>,
-) -> bool {
-    let t = line.trim();
-    if trace_causes.contains(t) || root_cause == Some(t) {
-        return true;
-    }
-    if !t.starts_with("Caused by:") {
-        return false;
-    }
-    // A truncated header ends in `...`; a middle-elided one carries ` ... `.
-    // Both leave a prefix long enough to identify the cause on its own.
-    let mut causes = trace_causes.iter();
-    causes.any(|cause| {
-        if stack_trace::leaves_out_shared(cause) {
-            return false;
-        }
-        cause
-            .split(" ... ")
-            .next()
-            .and_then(|head| head.strip_suffix("...").or(Some(head)))
-            .is_some_and(|head| head.len() >= MIN_CAUSE_PREFIX_MATCH && t.starts_with(head))
-    })
-}
-
-/// How much of a truncated cause header must line up before a captured line
-/// counts as the same cause. A `Caused by: <type>: ` prefix is shared by every
-/// cause in a Spring cascade, so the overlap has to reach into the message.
-const MIN_CAUSE_PREFIX_MATCH: usize = 80;
-
-/// Drop leading and trailing blank lines left behind after filtering.
 /// `... (N lines truncated)` / `... (N repeated log lines omitted)` — markers
 /// already standing for `N` captured lines.
 static CAPTURED_ELISION_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1068,6 +1017,7 @@ fn keep_captured_tail(lines: &[&str], cap: usize) -> Vec<String> {
         .collect()
 }
 
+/// Drop leading and trailing blank lines left behind after filtering.
 fn trim_blank_edges<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
     let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);
     let end = lines
@@ -1083,7 +1033,7 @@ fn trim_blank_edges<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
 /// message attribute with a trailing `...`, and the untruncated header must
 /// then survive).
 ///
-/// `header` is the trace's text without rtk's markers (`Trace::header_text`):
+/// `header` is the trace's lines without rtk's markers (`Trace::header_lines`):
 /// a wrapper header cut at 200 chars of `type: message` keeps less of the
 /// message than the label, cut at 200 chars of the message alone, and is then
 /// a prefix of it. Spring's `Failed to load ApplicationContext for [...]`
@@ -1093,35 +1043,30 @@ fn trim_blank_edges<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
 /// A multi-line message is judged line by line: the label and the header
 /// are capped separately, so past 16 lines each elides a different middle
 /// (the header carries the type's own line on top) and the two blocks never
-/// match as a whole — every line the header shows must be in the label. One
-/// that compares two values may start later there than in the label, which is
-/// shorter by the type.
-fn header_duplicates_label(header: &[&str], f: &TestFailure) -> bool {
-    let header = header.join("\n");
-    let header = header.trim();
-    let (header_type, header_msg) = match header.split_once(':') {
-        Some((ty, msg)) => (ty.trim(), msg.trim()),
-        None => (header, ""),
+/// match as a whole — every line the header shows must be in the label, as
+/// shown or as it was thrown: the header is longer by the type, and may have
+/// what the label shows whole only from where two values differ.
+fn header_duplicates_label(header: &[&Line], f: &TestFailure) -> bool {
+    let Some((first, below)) = header.split_first() else {
+        return false;
     };
+    let header_type = first.text.split(':').next().unwrap_or_default().trim();
     fn simple(t: &str) -> &str {
         t.rsplit('.').next().unwrap_or(t)
+    }
+    fn after_type(line: &str) -> &str {
+        line.split_once(':').map_or("", |(_, message)| message)
     }
     let failure_type = f.failure_type.as_deref().unwrap_or("");
     if failure_type.is_empty() || simple(header_type) != simple(failure_type) {
         return false;
     }
     let label_msg = f.message.as_deref().unwrap_or("").trim();
-    let said = |line: &str| {
-        label_msg.contains(line)
-            || label_msg
-                .lines()
-                .any(|whole| stack_trace::starts_later(line, whole.trim()))
+    let said = |text: &str, thrown: &str| {
+        label_msg.contains(text.trim()) || label_msg.contains(thrown.trim())
     };
-    header_msg
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .all(said)
+    said(after_type(&first.text), after_type(&first.thrown))
+        && below.iter().all(|line| said(&line.text, &line.thrown))
 }
 
 /// `... (N lines truncated)` / `... (N chars truncated)` markers inserted by
@@ -4687,9 +4632,9 @@ mod tests {
     }
 
     /// Same real report: a `Caused by:` chain the trace already rendered is
-    /// repeated verbatim inside the captured block, and the exact-match dedup
-    /// could never catch it — the trace's copy is truncated to 200 chars
-    /// while the logged copy is whole. 2.3k of a 5.6k-char auth render
+    /// repeated verbatim inside the captured block, and matching what is
+    /// rendered could never catch it — the trace's copy is truncated to 200
+    /// chars while the logged copy is whole. 2.3k of a 5.6k-char auth render
     /// (2026-09-17 `CustomFieldPersistenceTest`) was that repeat.
     #[test]
     fn captured_output_drops_cause_lines_the_trace_printed_truncated() {
@@ -4722,90 +4667,100 @@ mod tests {
         );
     }
 
-    /// The root cause of a failure may be a comparison, whose two values start
-    /// where they differ; the copy the framework logged has them whole.
-    #[test]
-    fn captured_output_drops_a_cause_line_the_trace_starts_later() {
-        // Whole after the difference, and cut in its middle.
-        for rest in ["", &" and more".repeat(100)] {
-            let value = |end: &str| format!("{}{end}{rest}", "same ".repeat(60));
-            let cause = format!(
-                "Caused by: com.example.app.NotEqual: expected: {}",
-                value("wanted")
-            );
-            let f = TestFailure {
-                test_class: "com.example.app.FooTest".into(),
-                test_method: "bar".into(),
-                kind: FailureKind::Error,
-                message: None,
-                failure_type: Some("java.lang.IllegalStateException".into()),
-                stack_trace: Some(compacted(&format!(
-                    "java.lang.IllegalStateException: wrapper\n{cause}\n but was: {}",
-                    value("actual")
-                ))),
-                test_output: Some(format!("the job failed\n{cause}")),
-            };
-            let mut out = String::new();
-            super::render_failure_body(&mut out, &f);
-            assert!(
-                out.contains("expected: ... (260 identical characters elided) "),
-                "{out}"
-            );
-            assert_eq!(out.matches("com.example.app.NotEqual").count(), 1, "{out}");
-            assert!(out.contains("the job failed"), "{out}");
-        }
-    }
-
-    /// What the two have in common, down to the label of the values, is not
-    /// what makes them one.
-    #[test]
-    fn captured_output_keeps_a_cause_that_compares_other_values() {
-        let same = "s".repeat(300);
-        for (wanted, another) in [
-            (format!("{same}wanted"), format!("{same}another")),
-            // A value may have the marks of a cut in it.
-            (
-                format!("{same}Loading ... wanted"),
-                format!("{same}Loading ... another"),
-            ),
-            (
-                format!("{same}wanted..."),
-                format!("{same}wanted... another"),
-            ),
-            // And differ in what the trace leaves out.
-            (
-                format!("id=1041{same}wanted"),
-                format!("id=1042{same}wanted"),
-            ),
-        ] {
-            keeps_the_cause(&wanted, &another);
-        }
-    }
-
-    fn keeps_the_cause(wanted: &str, another: &str) {
-        let cause = |want: &str, got: &str| {
-            format!(
-                "Caused by: com.example.app.NotEqual: [the status a candidate has after the import] expected: {want}\n but was: {got}"
-            )
-        };
-        let trace = format!(
-            "java.lang.IllegalStateException: the job failed\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n{}\n\tat com.example.app.Job.run(Job.java:7)",
-            cause(wanted, &wanted.replace("wanted", "actual"))
-        );
-        let other = cause(another, "one");
+    /// The block of captured output above a trace.
+    fn captured(trace: &str, output: &str) -> String {
         let f = TestFailure {
             test_class: "com.example.app.FooTest".into(),
             test_method: "bar".into(),
             kind: FailureKind::Error,
             message: Some("the job failed".into()),
             failure_type: Some("java.lang.IllegalStateException".into()),
-            stack_trace: Some(compacted(&trace)),
-            test_output: other.lines().next().map(str::to_string),
+            stack_trace: stack_trace::process(trace, &pkgs("com.example"), 50),
+            test_output: Some(output.into()),
         };
         let mut out = String::new();
-        super::render_failure_body(&mut out, &f);
-        assert!(out.contains("identical characters elided"), "{out}");
-        assert!(out.contains(&format!("expected: {another}")), "{out}");
+        super::render_captured_output(&mut out, &f, None);
+        out
+    }
+
+    /// Also one the trace has cut, nested in a `Suppressed:` block or not at
+    /// the end of the chain, but none past the lines the trace may take, and
+    /// no other line of the trace.
+    #[test]
+    fn captured_output_drops_the_causes_the_trace_has() {
+        let cause = |name: &str| {
+            let message = "no such order, ".repeat(50);
+            format!("Caused by: com.example.app.{name}: {}", message.trim_end())
+        };
+        let frame = "at com.example.app.Job.run(Job.java:12)";
+        let raised = |wrappers: usize| {
+            format!(
+                "java.lang.IllegalStateException: the job failed\n\t{frame}\n\
+                 \tSuppressed: java.lang.Error: no close\n\t\t{frame}\n\t{}\n{}{} \nthe job ends\n\t{frame}",
+                cause("Nested"),
+                format!("{}\n\t{frame}\n", cause("Wrapped")).repeat(wrappers),
+                cause("Root"),
+            )
+        };
+        for (wrappers, name, kept) in [
+            (1, "Nested", false),
+            (1, "Wrapped", false),
+            (1, "Root", false),
+            (60, "Root", false),
+            (60, "Wrapped", true),
+        ] {
+            let mut lines = vec!["the job ends".to_string()];
+            let output = format!("the job ends\n{}", cause(name));
+            lines.extend(kept.then(|| cause(name)));
+            assert_eq!(
+                captured(&raised(wrappers), &output),
+                format!(
+                    "[ERROR]     captured output:\n[ERROR]       {}\n",
+                    lines.join("\n[ERROR]       ")
+                )
+            );
+        }
+    }
+
+    /// The trace shows neither what is past its cuts nor what two values have
+    /// in common, and there may be all the difference to another failure.
+    #[test]
+    fn captured_output_keeps_a_cause_that_differs_in_what_the_trace_leaves_out() {
+        let (short, long) = ("a, ".repeat(80), "a, ".repeat(250));
+        let compared = |id: u32, end: &str| format!("expected: Order[id={id}, {short}{end}]");
+        for (thrown, below, printed) in [
+            (
+                format!("{short}991"),
+                "\nCaused by: a.A",
+                format!("{short}992"),
+            ),
+            (
+                format!("{long}991, {long}"),
+                "",
+                format!("{long}992, {long}"),
+            ),
+            (
+                compared(991, "paid"),
+                &format!("\n but was: {}", &compared(991, "open")[10..]) as &str,
+                compared(992, "paid"),
+            ),
+        ] {
+            let cause = |message: &str| format!("Caused by: com.example.app.Refused: {message}");
+            let trace = format!(
+                "java.lang.IllegalStateException: the job failed\n{}{below}",
+                cause(&thrown)
+            );
+            let shown = stack_trace::process(&trace, &pkgs("com.example"), 50).unwrap();
+            assert!(!shown.to_string().contains("991"), "{shown}");
+            assert_eq!(captured(&trace, &cause(&thrown)), "");
+            assert_eq!(
+                captured(&trace, &cause(&printed)),
+                format!(
+                    "[ERROR]     captured output:\n[ERROR]       {}\n",
+                    cause(&printed)
+                )
+            );
+        }
     }
 
     /// The trace has the type before the message, so its line may be cut
@@ -4813,17 +4768,20 @@ mod tests {
     #[test]
     fn a_comparison_the_label_shows_whole_is_not_shown_again_below_it() {
         let shared = "s".repeat(170);
-        let message = format!("expected: {shared}1\n but was: {shared}2");
-        let xml = format!(
-            "<testsuite name=\"com.example.app.FooTest\" tests=\"1\" failures=\"1\"><testcase name=\"bar\" classname=\"com.example.app.FooTest\">\
-             <failure message=\"{}\" type=\"com.example.app.NotEqual\"><![CDATA[com.example.app.NotEqual: {message}\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n]]></failure></testcase></testsuite>",
-            message.replace('\n', "&#10;")
-        );
-        let result = surefire_reports::parse_content(&xml, &pkgs("com.example")).expect("a report");
-        let mut out = String::new();
-        super::render_failure_block(&mut out, &result.failures);
-        assert_eq!(out.matches("expected: ").count(), 1, "{out}");
-        assert_eq!(out.matches("but was: ").count(), 1, "{out}");
+        for end in ["", " "] {
+            let message = format!("expected: {shared}1{end}\n but was: {shared}2");
+            let xml = format!(
+                "<testsuite name=\"com.example.app.FooTest\" tests=\"1\" failures=\"1\"><testcase name=\"bar\" classname=\"com.example.app.FooTest\">\
+                 <failure message=\"{}\" type=\"com.example.app.NotEqual\"><![CDATA[com.example.app.NotEqual: {message}\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n]]></failure></testcase></testsuite>",
+                message.replace('\n', "&#10;")
+            );
+            let result =
+                surefire_reports::parse_content(&xml, &pkgs("com.example")).expect("a report");
+            let mut out = String::new();
+            super::render_failure_block(&mut out, &result.failures);
+            assert_eq!(out.matches("expected: ").count(), 1, "{out}");
+            assert_eq!(out.matches("but was: ").count(), 1, "{out}");
+        }
     }
 
     /// What a report ends with is what is read of it, and that is the message
@@ -5094,6 +5052,29 @@ mod tests {
         assert!(
             out.contains("NoSuchBeanDefinitionException") && out.contains("Config.java:12"),
             "the cause must survive:\n{out}"
+        );
+    }
+
+    #[test]
+    fn render_failure_body_keeps_a_header_with_a_line_the_label_lacks() {
+        let f = TestFailure {
+            test_class: "com.example.FooTest".into(),
+            test_method: "bar".into(),
+            kind: FailureKind::Failure,
+            message: Some("rules broken".into()),
+            failure_type: Some("java.lang.AssertionError".into()),
+            stack_trace: Some(compacted(
+                "java.lang.AssertionError: rules broken\nOrder has no owner\n\tat com.example.FooTest.bar(FooTest.java:1)",
+            )),
+            test_output: None,
+        };
+        let mut out = String::new();
+        super::render_failure_block(&mut out, std::slice::from_ref(&f));
+        assert!(
+            out.contains(
+                "java.lang.AssertionError: rules broken\n[ERROR]       Order has no owner"
+            ),
+            "{out}"
         );
     }
 
