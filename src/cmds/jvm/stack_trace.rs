@@ -623,6 +623,8 @@ fn add_frames(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trace {
     entries: Vec<Entry>,
+    /// See [`Trace::root_cause_line`].
+    root_cause: Option<String>,
 }
 
 /// What a line of a compacted [`Trace`] is.
@@ -734,6 +736,13 @@ impl Trace {
         out
     }
 
+    /// The `Caused by:` line of the root cause as it was thrown, which the
+    /// trace may have cut, or without what the value in it shares with the one
+    /// it is compared with.
+    pub(crate) fn root_cause_line(&self) -> Option<&str> {
+        self.root_cause.as_deref()
+    }
+
     /// The top exception's header and message lines as text, without the
     /// markers rtk put in them: the header line without the `...` a cut left
     /// on it, the message elision markers left out. A cut header is then a
@@ -798,7 +807,11 @@ pub(crate) fn process(raw: &str, app_packages: &[String], max_lines: usize) -> O
         out = apply_hard_cap(out, segments.len(), root_idx, max_lines);
     }
 
-    Some(Trace { entries: out })
+    let line = root.header.lines().next().unwrap_or_default().trim();
+    Some(Trace {
+        entries: out,
+        root_cause: (!wrappers.is_empty()).then(|| line.to_string()),
+    })
 }
 
 /// The root cause's header, with its message capped line by line.
@@ -839,11 +852,14 @@ fn push_wrapper_header(out: &mut Vec<Entry>, header: &str, cause: bool) {
 pub(crate) fn wrapper_header(header: &str) -> Vec<String> {
     let mut out = Vec::new();
     push_wrapper_header(&mut out, header, false);
-    Trace { entries: out }
-        .lines()
-        .into_iter()
-        .map(|(_, l)| l.into_owned())
-        .collect()
+    Trace {
+        entries: out,
+        root_cause: None,
+    }
+    .lines()
+    .into_iter()
+    .map(|(_, l)| l.into_owned())
+    .collect()
 }
 
 /// Lines `out` renders to.
@@ -1224,6 +1240,19 @@ mod tests {
     }
 
     #[test]
+    fn a_root_cause_is_at_hand_as_it_was_thrown() {
+        let top = "a.A: top\n\tat a.A.m(A.java:1)";
+        let cause = format!("Caused by: b.B: {}", "x".repeat(700));
+        let root_cause = |trace: &str| {
+            let trace = super::process(trace, &pkgs("a"), 50).expect("non-empty trace");
+            trace.root_cause_line().map(str::to_string)
+        };
+        let whole = format!("{top}\n{cause} \nmore\n\tat b.B.m(B.java:2)");
+        assert_eq!(root_cause(&whole), Some(cause));
+        assert_eq!(root_cause(top), None, "nothing wraps it");
+    }
+
+    #[test]
     fn knows_the_line_that_one_starting_later_was_made_from() {
         let long = " and more".repeat(100);
         // The value is whole, or cut: at its end, or, on the first line, in its middle.
@@ -1251,6 +1280,42 @@ mod tests {
                 }
                 assert_eq!(later, 2, "{shown}");
             }
+        }
+    }
+
+    #[test]
+    fn the_lines_two_blocks_share_are_counted_at_either_end() {
+        let lines =
+            |from: usize, to: usize| (from..to).map(|i| format!("  {i}\n")).collect::<String>();
+        // The label may stand behind the type, on the first line.
+        for above in ["java.lang.AssertionError: ", "java.lang.AssertionError:\n"] {
+            let message = |want: &str, got: &str| {
+                let (start, end) = (lines(0, 7), lines(7, 10));
+                truncate_header(&format!(
+                    "{above}expected:\n{start}{want}{end} but was:\n{start}{got}{end}"
+                ))
+            };
+            let (start, end) = (
+                "... (7 identical lines elided)",
+                "... (3 identical lines elided)",
+            );
+            assert_eq!(
+                message("  wanted\n", "  actual\n"),
+                format!(
+                    "{above}expected:\n{start}\n  wanted\n{end}\n but was:\n{start}\n  actual\n{end}"
+                )
+            );
+            // As many as eight that differ are shown.
+            assert_eq!(
+                message(&lines(20, 28), ""),
+                format!(
+                    "{above}expected:\n{start}\n{}{end}\n but was:\n{start}\n{end}",
+                    lines(20, 28)
+                )
+            );
+            let out = message(&lines(20, 29), "");
+            let nine = format!("{}... (1 lines elided)\n{}", lines(20, 24), lines(25, 29));
+            assert!(out.contains(&nine), "{out}");
         }
     }
 
@@ -1809,11 +1874,14 @@ mod tests {
     }
 
     fn rendered(entries: Vec<Entry>) -> Vec<String> {
-        Trace { entries }
-            .lines()
-            .into_iter()
-            .map(|(_, l)| l.into_owned())
-            .collect()
+        Trace {
+            entries,
+            root_cause: None,
+        }
+        .lines()
+        .into_iter()
+        .map(|(_, l)| l.into_owned())
+        .collect()
     }
 
     #[test]

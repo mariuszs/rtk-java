@@ -967,10 +967,11 @@ fn render_captured_output(out: &mut String, f: &TestFailure, captured_cap: Optio
         })
         .map(|(_, t)| t)
         .collect();
+    let root_cause = f.stack_trace.as_ref().and_then(Trace::root_cause_line);
     if let Some(output) = f.test_output.as_deref().filter(|s| !s.is_empty()) {
         let kept: Vec<&str> = output
             .lines()
-            .filter(|l| !repeats_a_trace_cause(l, &trace_causes))
+            .filter(|l| !repeats_a_trace_cause(l, &trace_causes, root_cause))
             .collect();
         // Dropping the repeats can empty the block; a bare header would then
         // read as "the test logged nothing", which is not what happened.
@@ -998,23 +999,30 @@ fn render_captured_output(out: &mut String, f: &TestFailure, captured_cap: Optio
 /// 5.6k-char render on four such near-duplicates. The trace's copy is the one
 /// kept: it is the one rtk's truncation policy is applied to, and the root
 /// cause there already gets the wider two-ended budget.
-fn repeats_a_trace_cause(line: &str, trace_causes: &HashSet<&str>) -> bool {
+///
+/// `root_cause` is the root's line as it was thrown. One that compares two
+/// values may be in the trace only from where they differ: what stands before
+/// that, another cause of the type may have as well, and the values of two
+/// records may differ in what the trace leaves out alone.
+fn repeats_a_trace_cause(
+    line: &str,
+    trace_causes: &HashSet<&str>,
+    root_cause: Option<&str>,
+) -> bool {
     let t = line.trim();
-    if trace_causes.contains(t) {
+    if trace_causes.contains(t) || root_cause == Some(t) {
         return true;
     }
     if !t.starts_with("Caused by:") {
         return false;
     }
-    trace_causes.iter().any(|cause| {
-        // One that compares two values may start where they differ. What
-        // stands before that, another cause of the type may have as well.
+    // A truncated header ends in `...`; a middle-elided one carries ` ... `.
+    // Both leave a prefix long enough to identify the cause on its own.
+    let mut causes = trace_causes.iter();
+    causes.any(|cause| {
         if stack_trace::leaves_out_shared(cause) {
-            return stack_trace::starts_later(cause, t);
+            return false;
         }
-        // A truncated header ends in `...`; a middle-elided one carries
-        // ` ... `. Both leave a prefix long enough to identify the cause on
-        // its own.
         cause
             .split(" ... ")
             .next()
@@ -4752,26 +4760,37 @@ mod tests {
     /// what makes them one.
     #[test]
     fn captured_output_keeps_a_cause_that_compares_other_values() {
-        // A value may have the marks of a cut in it.
+        let same = "s".repeat(300);
         for (wanted, another) in [
-            ("wanted", "another"),
-            ("Loading ... wanted", "Loading ... another"),
-            ("wanted...", "wanted... another"),
+            (format!("{same}wanted"), format!("{same}another")),
+            // A value may have the marks of a cut in it.
+            (
+                format!("{same}Loading ... wanted"),
+                format!("{same}Loading ... another"),
+            ),
+            (
+                format!("{same}wanted..."),
+                format!("{same}wanted... another"),
+            ),
+            // And differ in what the trace leaves out.
+            (
+                format!("id=1041{same}wanted"),
+                format!("id=1042{same}wanted"),
+            ),
         ] {
-            keeps_the_cause(wanted, another);
+            keeps_the_cause(&wanted, &another);
         }
     }
 
     fn keeps_the_cause(wanted: &str, another: &str) {
-        let shared = "s".repeat(300);
         let cause = |want: &str, got: &str| {
             format!(
-                "Caused by: com.example.app.NotEqual: [the status a candidate has after the import] expected: {shared}{want}\n but was: {shared}{got}"
+                "Caused by: com.example.app.NotEqual: [the status a candidate has after the import] expected: {want}\n but was: {got}"
             )
         };
         let trace = format!(
             "java.lang.IllegalStateException: the job failed\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n{}\n\tat com.example.app.Job.run(Job.java:7)",
-            cause(wanted, "actual")
+            cause(wanted, &wanted.replace("wanted", "actual"))
         );
         let other = cause(another, "one");
         let f = TestFailure {
@@ -4786,7 +4805,7 @@ mod tests {
         let mut out = String::new();
         super::render_failure_body(&mut out, &f);
         assert!(out.contains("identical characters elided"), "{out}");
-        assert!(out.contains(&format!("{shared}{another}")), "{out}");
+        assert!(out.contains(&format!("expected: {another}")), "{out}");
     }
 
     /// The trace has the type before the message, so its line may be cut
