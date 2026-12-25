@@ -279,8 +279,8 @@ pub(crate) fn leaves_out_shared(line: &str) -> bool {
 /// Whether `shown`, which leaves out the characters it shares with another
 /// line, was made from `line`, wherever that is indented: leaving out as many
 /// of `line`, and cutting what remains as a line of a message or as the root
-/// cause's, gives `shown`. Where a cut was made, its text does not tell: a
-/// value may have a ` ... ` of its own.
+/// cause's, gives `shown`, whose own indentation the cut counted. Where a cut
+/// was made, its text does not tell: a value may have a ` ... ` of its own.
 pub(crate) fn starts_later(shown: &str, line: &str) -> bool {
     let whole = || {
         let (before, _) = shown.split_once(LEFT_OUT)?;
