@@ -228,11 +228,11 @@ fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<S
             out.push(format!("... ({suffix} identical lines elided)"));
         }
     };
-    let mut out: Vec<String> = lines[..=expected]
-        .iter()
-        .enumerate()
-        .map(|(i, l)| if i == 0 { first(l) } else { truncate_line(l) })
-        .collect();
+    let mut out = vec![first(lines[0])];
+    if expected > 0 {
+        capped(&mut out, &lines[1..expected]);
+        out.push(truncate_line(lines[expected]));
+    }
     side(&mut out, want);
     out.push(lines[but_was].to_string());
     side(&mut out, got);
@@ -255,11 +255,11 @@ fn sides(lines: &[&str]) -> Option<(Range<usize>, Range<usize>)> {
         + lines[expected + 1..]
             .iter()
             .position(|l| l.trim() == "but was:")?;
-    let below = &lines[but_was + 1..];
-    let indented = below.iter().take_while(|l| l.starts_with(' ')).count();
-    let got = match indented {
-        0 => below.len(),
-        lines => lines,
+    let (want, below) = (&lines[expected + 1..but_was], &lines[but_was + 1..]);
+    let indented = |lines: &[&str]| lines.iter().take_while(|l| l.starts_with(' ')).count();
+    let got = match indented(want) == want.len() {
+        true => indented(below),
+        false => below.len(),
     };
     Some((expected + 1..but_was, but_was + 1..but_was + 1 + got))
 }
@@ -277,24 +277,19 @@ pub(crate) fn leaves_out_shared(line: &str) -> bool {
 }
 
 /// Whether `shown`, which leaves out the characters it shares with another
-/// line, was made from `line`: the same label, as many characters, and the
-/// same rest, as far as `shown` has it before a cut at its end or in its
-/// middle.
+/// line, was made from `line`, wherever that is indented: leaving out as many
+/// of `line`, and cutting what remains as a line of a message or as the root
+/// cause's, gives `shown`. Where a cut was made, its text does not tell: a
+/// value may have a ` ... ` of its own.
 pub(crate) fn starts_later(shown: &str, line: &str) -> bool {
-    let parts = || {
-        let (before, rest) = shown.split_once(LEFT_OUT)?;
+    let whole = || {
+        let (before, _) = shown.split_once(LEFT_OUT)?;
         let (label, left_out) = before.rsplit_once("... (")?;
-        let value = line.strip_prefix(label)?;
+        let value = line.trim_start().strip_prefix(label.trim_start())?;
         let (from, _) = value.char_indices().nth(left_out.parse().ok()?)?;
-        Some((&value[from..], rest))
+        Some(format!("{before}{LEFT_OUT}{}", &value[from..]))
     };
-    parts().is_some_and(|(value, rest)| {
-        let cut = rest.split_once(" ... ").map(|(head, _)| head);
-        match cut.or(rest.strip_suffix("...")) {
-            Some(head) => value.starts_with(head),
-            None => value == rest,
-        }
-    })
+    whole().is_some_and(|line| truncate_line(&line) == shown || truncate_root_line(&line) == shown)
 }
 
 /// The lines of a message, two that are compared starting shortly before they
@@ -1229,6 +1224,37 @@ mod tests {
     }
 
     #[test]
+    fn knows_the_line_that_one_starting_later_was_made_from() {
+        let long = " and more".repeat(100);
+        // The value is whole, or cut: at its end, or, on the first line, in its middle.
+        for rest in ["", long.as_str()] {
+            // On the first line, on one of its own, under its label.
+            for (want, got) in [
+                ("Caused by: X: expected: ", "\n but was: "),
+                ("\nexpected: ", "\n but was: "),
+                ("\nexpected:\n  ", "\n but was:\n  "),
+            ] {
+                let message = |value: &str| {
+                    let same = "same ".repeat(60);
+                    format!("{want}{same}{value}{rest}{got}{same}, {value}{rest}")
+                };
+                let (made, other) = (message("a ... b"), message("a ... c"));
+                let shown = truncate_lines(&made, truncate_root_line);
+                let lines = shown.lines().zip(made.lines().zip(other.lines()));
+                let mut later = 0;
+                for (shown, (line, other)) in lines.filter(|(shown, _)| leaves_out_shared(shown)) {
+                    later += 1;
+                    assert!(starts_later(shown, line), "{shown}");
+                    assert!(starts_later(shown, line.trim()), "{shown}");
+                    assert!(!starts_later(shown, other), "{shown}");
+                    assert!(!starts_later(shown, &line.trim()[1..]), "{shown}");
+                }
+                assert_eq!(later, 2, "{shown}");
+            }
+        }
+    }
+
+    #[test]
     fn the_lines_of_two_blocks_compared_start_where_they_differ() {
         let block = |other: &str| {
             let same = (0..12).map(|i| format!("    {i},\n")).collect::<String>();
@@ -1273,21 +1299,29 @@ mod tests {
             "{out}"
         );
         assert!(out.starts_with(&truncate_header(&long)), "{out}");
-        // Values that are not indented end where the message does.
-        let plain = |other: &str| {
-            let same: String = (0..12).map(|i| format!("{i}\n")).collect();
-            format!("{same}{other}")
-        };
-        let out = truncate_header(&format!(
-            "\nexpected:\n{}\nbut was:\n{}",
-            plain("wanted"),
-            plain("actual")
-        ));
-        let elided = "... (12 identical lines elided)";
-        assert_eq!(
-            out,
-            format!("\nexpected:\n{elided}\nwanted\nbut was:\n{elided}\nactual")
-        );
+        // Values of others that are not indented, or not all through, end where the message does.
+        for indent in ["", "  "] {
+            let plain = |other: &str| {
+                let same: String = (0..12).map(|i| format!("{i}\n")).collect();
+                format!("{indent}{same}{other}")
+            };
+            let out = truncate_header(&format!(
+                "\nexpected:\n{}\nbut was:\n{}",
+                plain("wanted"),
+                plain("actual")
+            ));
+            let elided = "... (12 identical lines elided)";
+            assert_eq!(
+                out,
+                format!("\nexpected:\n{elided}\nwanted\nbut was:\n{elided}\nactual")
+            );
+        }
+        // What stands above them is capped too.
+        let above: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let out = truncate_header(&format!("{above}{}", &long[1..]));
+        let start = "line 0\nline 1\nline 2\nline 3\nline 4\n... (91 lines elided)\nline 96\nline 97\nline 98\nline 99\nexpected:\n";
+        assert!(out.starts_with(start), "{out}");
+        assert!(out.ends_with(&truncate_header(&long)[1..]), "{out}");
         // One line under each label, which no lines around it are shared of.
         let out = truncate_header(&format!(
             "\nexpected:\n  {}\n but was:\n  {}",

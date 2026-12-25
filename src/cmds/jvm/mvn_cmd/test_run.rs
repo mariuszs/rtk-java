@@ -4752,6 +4752,17 @@ mod tests {
     /// what makes them one.
     #[test]
     fn captured_output_keeps_a_cause_that_compares_other_values() {
+        // A value may have the marks of a cut in it.
+        for (wanted, another) in [
+            ("wanted", "another"),
+            ("Loading ... wanted", "Loading ... another"),
+            ("wanted...", "wanted... another"),
+        ] {
+            keeps_the_cause(wanted, another);
+        }
+    }
+
+    fn keeps_the_cause(wanted: &str, another: &str) {
         let shared = "s".repeat(300);
         let cause = |want: &str, got: &str| {
             format!(
@@ -4760,9 +4771,9 @@ mod tests {
         };
         let trace = format!(
             "java.lang.IllegalStateException: the job failed\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n{}\n\tat com.example.app.Job.run(Job.java:7)",
-            cause("wanted", "actual")
+            cause(wanted, "actual")
         );
-        let other = cause("another", "one");
+        let other = cause(another, "one");
         let f = TestFailure {
             test_class: "com.example.app.FooTest".into(),
             test_method: "bar".into(),
@@ -4775,7 +4786,7 @@ mod tests {
         let mut out = String::new();
         super::render_failure_body(&mut out, &f);
         assert!(out.contains("identical characters elided"), "{out}");
-        assert!(out.contains(&format!("{shared}another")), "{out}");
+        assert!(out.contains(&format!("{shared}{another}")), "{out}");
     }
 
     /// The trace has the type before the message, so its line may be cut
