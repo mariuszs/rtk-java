@@ -1311,6 +1311,26 @@ mod tests {
     }
 
     #[test]
+    fn a_line_two_blocks_share_is_counted_once() {
+        // One is the start of the other, and every line is like every other.
+        let same = |times: usize| "  same\n".repeat(times);
+        assert_eq!(
+            truncate_header(&format!("\nexpected:\n{} but was:\n{}", same(9), same(11))),
+            "\nexpected:\n... (9 identical lines elided)\n \
+             but was:\n... (9 identical lines elided)\n  same\n  same"
+        );
+        // They are alike at their end alone.
+        let end: String = (0..9).map(|i| format!("  {i}\n")).collect();
+        assert_eq!(
+            truncate_header(&format!(
+                "\nexpected:\n  wanted\n{end} but was:\n  actual\n{end}"
+            )),
+            "\nexpected:\n  wanted\n... (9 identical lines elided)\n \
+             but was:\n  actual\n... (9 identical lines elided)"
+        );
+    }
+
+    #[test]
     fn the_lines_of_two_blocks_compared_start_where_they_differ() {
         let block = |other: &str| {
             let same = (0..12).map(|i| format!("    {i},\n")).collect::<String>();
@@ -1817,6 +1837,16 @@ mod tests {
              \t\tat java.base/java.lang.Thread.sleep(Thread.java:593)\n\
              \t\tat shop.ATest.waits(ATest.java:94)\n\
              \t... 2 framework frames omitted"
+        );
+        // Of a stack without frames there is no top.
+        let none = "java.util.concurrent.TimeoutException: no\n\
+                    \tSuppressed: java.lang.InterruptedException: sleep interrupted\n\
+                    \t\t... 3 more";
+        assert_eq!(
+            process(none, &pkgs("shop."), 50).unwrap(),
+            "java.util.concurrent.TimeoutException: no\n\
+             \tSuppressed: java.lang.InterruptedException: sleep interrupted\n\
+             \t... 1 framework frames omitted"
         );
         // The frames of any other exception go as before, the one that threw it among them.
         let other = "java.lang.IllegalStateException: no\n\
