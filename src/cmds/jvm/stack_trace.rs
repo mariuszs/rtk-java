@@ -194,7 +194,7 @@ fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<String> {
 /// pair, or the sides share nothing.
 fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<String>> {
     let (want, got) = sides(lines)?;
-    let (expected, but_was) = (want.start - 1, want.end);
+    let (expected, but_was, end) = (want.start - 1, want.end, got.end);
     let (want, got) = (&lines[want], &lines[got]);
     let prefix = want.iter().zip(got).take_while(|(a, b)| a == b).count();
     let room = want.len().min(got.len()) - prefix;
@@ -209,23 +209,21 @@ fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<S
         return None;
     }
 
+    let capped = |out: &mut Vec<String>, lines: &[&str]| {
+        let half = MAX_MESSAGE_LINES / 4;
+        if lines.len() <= 2 * half {
+            out.extend(lines.iter().map(|l| truncate_line(l)));
+        } else {
+            out.extend(lines[..half].iter().map(|l| truncate_line(l)));
+            out.push(format!("... ({} lines elided)", lines.len() - 2 * half));
+            out.extend(lines[lines.len() - half..].iter().map(|l| truncate_line(l)));
+        }
+    };
     let side = |out: &mut Vec<String>, side: &[&str]| {
         if prefix > 0 {
             out.push(format!("... ({prefix} identical lines elided)"));
         }
-        let differ = &side[prefix..side.len() - suffix];
-        let half = MAX_MESSAGE_LINES / 4;
-        if differ.len() <= 2 * half {
-            out.extend(differ.iter().map(|l| truncate_line(l)));
-        } else {
-            out.extend(differ[..half].iter().map(|l| truncate_line(l)));
-            out.push(format!("... ({} lines elided)", differ.len() - 2 * half));
-            out.extend(
-                differ[differ.len() - half..]
-                    .iter()
-                    .map(|l| truncate_line(l)),
-            );
-        }
+        capped(out, &side[prefix..side.len() - suffix]);
         if suffix > 0 {
             out.push(format!("... ({suffix} identical lines elided)"));
         }
@@ -238,11 +236,16 @@ fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<S
     side(&mut out, want);
     out.push(lines[but_was].to_string());
     side(&mut out, got);
+    capped(&mut out, &lines[end..]);
     Some(out)
 }
 
 /// The lines of the two values under a bare `expected:` and a bare `but was:`.
 /// `None` when the message has no such labels.
+///
+/// AssertJ indents every line of a value, blank ones too, and none of what it
+/// may say below the second: `when comparing values using …`, or the next of
+/// several failures.
 fn sides(lines: &[&str]) -> Option<(Range<usize>, Range<usize>)> {
     let expected = lines
         .iter()
@@ -252,7 +255,13 @@ fn sides(lines: &[&str]) -> Option<(Range<usize>, Range<usize>)> {
         + lines[expected + 1..]
             .iter()
             .position(|l| l.trim() == "but was:")?;
-    Some((expected + 1..but_was, but_was + 1..lines.len()))
+    let below = &lines[but_was + 1..];
+    let indented = below.iter().take_while(|l| l.starts_with(' ')).count();
+    let got = match indented {
+        0 => below.len(),
+        lines => lines,
+    };
+    Some((expected + 1..but_was, but_was + 1..but_was + 1 + got))
 }
 
 /// Characters shown of what two lines share before they differ.
@@ -261,10 +270,17 @@ const SHARED_BEFORE_DIFFERENCE: usize = 40;
 /// What stands, after their number, where the characters two lines share are left out.
 const LEFT_OUT: &str = " identical characters elided) ";
 
-/// Whether `shown`, a line that leaves out the characters it shares with
-/// another, was made from `line`: the same label, as many characters, and the
-/// same rest, which goes on in `line` when `cut`.
-pub(crate) fn starts_later(shown: &str, line: &str, cut: bool) -> bool {
+/// Whether `line` leaves out the characters it shares with the one it is
+/// compared with.
+pub(crate) fn leaves_out_shared(line: &str) -> bool {
+    line.contains(LEFT_OUT)
+}
+
+/// Whether `shown`, which leaves out the characters it shares with another
+/// line, was made from `line`: the same label, as many characters, and the
+/// same rest, as far as `shown` has it before a cut at its end or in its
+/// middle.
+pub(crate) fn starts_later(shown: &str, line: &str) -> bool {
     let parts = || {
         let (before, rest) = shown.split_once(LEFT_OUT)?;
         let (label, left_out) = before.rsplit_once("... (")?;
@@ -272,9 +288,12 @@ pub(crate) fn starts_later(shown: &str, line: &str, cut: bool) -> bool {
         let (from, _) = value.char_indices().nth(left_out.parse().ok()?)?;
         Some((&value[from..], rest))
     };
-    parts().is_some_and(|(value, rest)| match cut {
-        true => value.starts_with(rest),
-        false => value == rest,
+    parts().is_some_and(|(value, rest)| {
+        let cut = rest.split_once(" ... ").map(|(head, _)| head);
+        match cut.or(rest.strip_suffix("...")) {
+            Some(head) => value.starts_with(head),
+            None => value == rest,
+        }
     })
 }
 
@@ -289,11 +308,12 @@ pub(crate) fn starts_later(shown: &str, line: &str, cut: bool) -> bool {
 fn start_at_the_difference<'a>(lines: &[&'a str]) -> Vec<Cow<'a, str>> {
     const WANT: &str = "expected: ";
     const GOT: &str = "but was: ";
+    let indent = |line: &str| line.len() - line.trim_start().len();
     let mut out: Vec<Cow<str>> = lines.iter().map(|line| Cow::Borrowed(*line)).collect();
     // Two lines compared, each with where its value starts.
     let mut pairs: Vec<((usize, usize), (usize, usize))> = Vec::new();
     for (at, line) in lines.iter().enumerate().skip(1) {
-        let label = line.len() - line.trim_start().len();
+        let label = indent(line);
         if line[label..].starts_with(GOT)
             && let Some(want) = lines[at - 1].find(WANT)
         {
@@ -303,7 +323,8 @@ fn start_at_the_difference<'a>(lines: &[&'a str]) -> Vec<Cow<'a, str>> {
     if let Some((want, got)) = sides(lines)
         && want.len() == got.len()
     {
-        pairs.extend(want.zip(got).map(|(want, got)| ((want, 0), (got, 0))));
+        let value = |at: usize| (at, indent(lines[at]));
+        pairs.extend(want.zip(got).map(|(want, got)| (value(want), value(got))));
     }
     for ((want, want_from), (got, got_from)) in pairs {
         let (want_label, want_value) = lines[want].split_at(want_from);
@@ -311,18 +332,22 @@ fn start_at_the_difference<'a>(lines: &[&'a str]) -> Vec<Cow<'a, str>> {
         let shared = || want_value.chars().zip(got_value.chars());
         let same = shared().take_while(|(a, b)| a == b).count();
         let left_out = same.saturating_sub(SHARED_BEFORE_DIFFERENCE);
+        let marker = format!("... ({left_out}{LEFT_OUT}");
         let cut = |line: &str| line.chars().count() > MAX_HEADER_LENGTH;
-        let shown = want_from.max(got_from) + same + SHARED_BEFORE_DIFFERENCE <= MAX_HEADER_LENGTH;
+        let label = want_label.chars().count().max(got_label.chars().count());
+        let shown = label + same + SHARED_BEFORE_DIFFERENCE <= MAX_HEADER_LENGTH;
+        // A marker longer than what it stands for would move the difference
+        // away from the start.
         if want_value == got_value
             || shown
-            || left_out == 0
+            || left_out <= marker.len()
             || !(cut(lines[want]) || cut(lines[got]))
         {
             continue;
         }
         let from_there = |label: &str, value: &str| {
             let rest: String = value.chars().skip(left_out).collect();
-            Cow::Owned(format!("{label}... ({left_out}{LEFT_OUT}{rest}"))
+            Cow::Owned(format!("{label}{marker}{rest}"))
         };
         out[want] = from_there(want_label, want_value);
         out[got] = from_there(got_label, got_value);
@@ -1165,6 +1190,22 @@ mod tests {
         let described = format!("{} expected: {}", "d".repeat(170), "a".repeat(35));
         let out = truncate_header(&format!("\n{described}\n but was: {}b", "a".repeat(35)));
         assert!(!out.contains("identical characters"), "{out}");
+        // Or one after which the marker would take more than what it stands for, and move the difference away.
+        let shared = "s".repeat(60);
+        let out = truncate_header(&format!(
+            "\n{} expected: {shared}1{shared}\n but was: {shared}2{shared}",
+            "d".repeat(120)
+        ));
+        assert!(!out.contains("identical characters"), "{out}");
+        assert!(out.contains("s1s") && out.contains("s2s"), "{out}");
+        // A label is as long as it has characters, whatever they take.
+        let shared = "s".repeat(80);
+        let out = truncate_header(&format!(
+            "\n{} expected: {shared}1\n but was: {shared}2{}",
+            "日".repeat(60),
+            "x".repeat(200)
+        ));
+        assert!(!out.contains("identical characters"), "{out}");
         // As long as a line may be.
         let longest = message(
             &format!("{}a", "s".repeat(189)),
@@ -1201,12 +1242,52 @@ mod tests {
         for value in ["wanted", "actual"] {
             assert!(out.contains(&format!("\"field20\":\"{value}\"")), "{out}");
         }
+        assert_eq!(out.matches("\n    ... (353 identical").count(), 2, "{out}");
         let others: Vec<&str> = out
             .lines()
             .filter(|line| !line.contains("field20"))
             .collect();
         let elided = "... (13 identical lines elided)";
         assert_eq!(others, ["", "expected:", elided, " but was:", elided]);
+        // Below the values AssertJ may say how it compared them, not indented as they are.
+        let using = "when comparing values using CaseInsensitiveStringComparator";
+        let long = format!(
+            "\nexpected:\n{}\n but was:\n{}",
+            block("wanted"),
+            block("actual")
+        );
+        let short = format!(
+            "\nexpected:\n  {}\n but was:\n  {}",
+            fields("wanted"),
+            fields("actual")
+        );
+        for message in [&long, &short] {
+            let below = truncate_header(&format!("{message}\n{using}"));
+            assert_eq!(below, format!("{}\n{using}", truncate_header(message)));
+        }
+        // However much it says.
+        let below: String = (0..100).map(|i| format!("\nline {i}")).collect();
+        let out = truncate_header(&format!("{long}{below}"));
+        assert!(
+            out.ends_with("\nline 3\n... (92 lines elided)\nline 96\nline 97\nline 98\nline 99"),
+            "{out}"
+        );
+        assert!(out.starts_with(&truncate_header(&long)), "{out}");
+        // Values that are not indented end where the message does.
+        let plain = |other: &str| {
+            let same: String = (0..12).map(|i| format!("{i}\n")).collect();
+            format!("{same}{other}")
+        };
+        let out = truncate_header(&format!(
+            "\nexpected:\n{}\nbut was:\n{}",
+            plain("wanted"),
+            plain("actual")
+        ));
+        let elided = "... (12 identical lines elided)";
+        assert_eq!(
+            out,
+            format!("\nexpected:\n{elided}\nwanted\nbut was:\n{elided}\nactual")
+        );
         // One line under each label, which no lines around it are shared of.
         let out = truncate_header(&format!(
             "\nexpected:\n  {}\n but was:\n  {}",

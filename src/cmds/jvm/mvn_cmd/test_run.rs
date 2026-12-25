@@ -1006,14 +1006,15 @@ fn repeats_a_trace_cause(line: &str, trace_causes: &HashSet<&str>) -> bool {
     if !t.starts_with("Caused by:") {
         return false;
     }
-    // A truncated header ends in `...`; a middle-elided one carries ` ... `.
-    // Both leave a prefix long enough to identify the cause on its own. One
-    // that compares two values may start where they differ.
     trace_causes.iter().any(|cause| {
-        let cut = cause.strip_suffix("...");
-        if stack_trace::starts_later(cut.unwrap_or(cause), t, cut.is_some()) {
-            return true;
+        // One that compares two values may start where they differ. What
+        // stands before that, another cause of the type may have as well.
+        if stack_trace::leaves_out_shared(cause) {
+            return stack_trace::starts_later(cause, t);
         }
+        // A truncated header ends in `...`; a middle-elided one carries
+        // ` ... `. Both leave a prefix long enough to identify the cause on
+        // its own.
         cause
             .split(" ... ")
             .next()
@@ -1084,7 +1085,9 @@ fn trim_blank_edges<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
 /// A multi-line message is judged line by line: the label and the header
 /// are capped separately, so past 16 lines each elides a different middle
 /// (the header carries the type's own line on top) and the two blocks never
-/// match as a whole — every line the header shows must be in the label.
+/// match as a whole — every line the header shows must be in the label. One
+/// that compares two values may start later there than in the label, which is
+/// shorter by the type.
 fn header_duplicates_label(header: &[&str], f: &TestFailure) -> bool {
     let header = header.join("\n");
     let header = header.trim();
@@ -1100,14 +1103,17 @@ fn header_duplicates_label(header: &[&str], f: &TestFailure) -> bool {
         return false;
     }
     let label_msg = f.message.as_deref().unwrap_or("").trim();
-    if !header_msg.contains('\n') {
-        return header_msg.is_empty() || label_msg.contains(header_msg);
-    }
+    let said = |line: &str| {
+        label_msg.contains(line)
+            || label_msg
+                .lines()
+                .any(|whole| stack_trace::starts_later(line, whole.trim()))
+    };
     header_msg
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .all(|l| label_msg.contains(l))
+        .all(said)
 }
 
 /// `... (N lines truncated)` / `... (N chars truncated)` markers inserted by
@@ -1143,6 +1149,9 @@ static IDENTITY_HASH_RE: LazyLock<Regex> =
 /// `Caused by:` chain below still has to match byte for byte. A cut line that
 /// did not name it is left alone — there the cut is at the same place in
 /// both, and its last fragment may be the only difference.
+///
+/// Nor do they carry what the two values they compare share up to where they
+/// differ: that is what did not fail, and a second body would read the same.
 fn signature_line(line: &str, test_class: &str) -> String {
     let line = IDENTITY_HASH_RE.replace_all(line, "@H");
     let simple = test_class.rsplit('.').next().unwrap_or(test_class);
@@ -4709,31 +4718,82 @@ mod tests {
     /// where they differ; the copy the framework logged has them whole.
     #[test]
     fn captured_output_drops_a_cause_line_the_trace_starts_later() {
-        let value = |end: &str| format!("{}{end}", "same ".repeat(60));
-        let cause = format!(
-            "Caused by: com.example.app.NotEqual: expected: {}",
-            value("wanted")
+        // Whole after the difference, and cut in its middle.
+        for rest in ["", &" and more".repeat(100)] {
+            let value = |end: &str| format!("{}{end}{rest}", "same ".repeat(60));
+            let cause = format!(
+                "Caused by: com.example.app.NotEqual: expected: {}",
+                value("wanted")
+            );
+            let f = TestFailure {
+                test_class: "com.example.app.FooTest".into(),
+                test_method: "bar".into(),
+                kind: FailureKind::Error,
+                message: None,
+                failure_type: Some("java.lang.IllegalStateException".into()),
+                stack_trace: Some(compacted(&format!(
+                    "java.lang.IllegalStateException: wrapper\n{cause}\n but was: {}",
+                    value("actual")
+                ))),
+                test_output: Some(format!("the job failed\n{cause}")),
+            };
+            let mut out = String::new();
+            super::render_failure_body(&mut out, &f);
+            assert!(
+                out.contains("expected: ... (260 identical characters elided) "),
+                "{out}"
+            );
+            assert_eq!(out.matches("com.example.app.NotEqual").count(), 1, "{out}");
+            assert!(out.contains("the job failed"), "{out}");
+        }
+    }
+
+    /// What the two have in common, down to the label of the values, is not
+    /// what makes them one.
+    #[test]
+    fn captured_output_keeps_a_cause_that_compares_other_values() {
+        let shared = "s".repeat(300);
+        let cause = |want: &str, got: &str| {
+            format!(
+                "Caused by: com.example.app.NotEqual: [the status a candidate has after the import] expected: {shared}{want}\n but was: {shared}{got}"
+            )
+        };
+        let trace = format!(
+            "java.lang.IllegalStateException: the job failed\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n{}\n\tat com.example.app.Job.run(Job.java:7)",
+            cause("wanted", "actual")
         );
+        let other = cause("another", "one");
         let f = TestFailure {
             test_class: "com.example.app.FooTest".into(),
             test_method: "bar".into(),
             kind: FailureKind::Error,
-            message: None,
+            message: Some("the job failed".into()),
             failure_type: Some("java.lang.IllegalStateException".into()),
-            stack_trace: Some(compacted(&format!(
-                "java.lang.IllegalStateException: wrapper\n{cause}\n but was: {}",
-                value("actual")
-            ))),
-            test_output: Some(format!("the job failed\n{cause}")),
+            stack_trace: Some(compacted(&trace)),
+            test_output: other.lines().next().map(str::to_string),
         };
         let mut out = String::new();
         super::render_failure_body(&mut out, &f);
-        assert!(
-            out.contains("expected: ... (260 identical characters elided) "),
-            "{out}"
+        assert!(out.contains("identical characters elided"), "{out}");
+        assert!(out.contains(&format!("{shared}another")), "{out}");
+    }
+
+    /// The trace has the type before the message, so its line may be cut
+    /// where the label's is not.
+    #[test]
+    fn a_comparison_the_label_shows_whole_is_not_shown_again_below_it() {
+        let shared = "s".repeat(170);
+        let message = format!("expected: {shared}1\n but was: {shared}2");
+        let xml = format!(
+            "<testsuite name=\"com.example.app.FooTest\" tests=\"1\" failures=\"1\"><testcase name=\"bar\" classname=\"com.example.app.FooTest\">\
+             <failure message=\"{}\" type=\"com.example.app.NotEqual\"><![CDATA[com.example.app.NotEqual: {message}\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n]]></failure></testcase></testsuite>",
+            message.replace('\n', "&#10;")
         );
-        assert_eq!(out.matches("com.example.app.NotEqual").count(), 1, "{out}");
-        assert!(out.contains("the job failed"), "{out}");
+        let result = surefire_reports::parse_content(&xml, &pkgs("com.example")).expect("a report");
+        let mut out = String::new();
+        super::render_failure_block(&mut out, &result.failures);
+        assert_eq!(out.matches("expected: ").count(), 1, "{out}");
+        assert_eq!(out.matches("but was: ").count(), 1, "{out}");
     }
 
     /// What a report ends with is what is read of it, and that is the message
