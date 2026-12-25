@@ -64,8 +64,8 @@ rendered text.
 _Avoid_: processed trace, trace string
 
 **Label**:
-The `Type: message` line under a failing test's name, built from the
-report's `type` and `message` attributes. The compacted trace's top header
+The `Type: message` line of a failing test, under its name and what it
+printed, built from the report's `type` and `message` attributes. The compacted trace's top header
 usually repeats it and is then not rendered.
 _Avoid_: kind label (that is the function's name)
 

@@ -814,6 +814,13 @@ fn render_failure_block_capped(
                 writeln!(out, "[ERROR]       ... same failure as {first} above").ok();
             }
             None => {
+                // Above what the test failed with: a report is often read from
+                // its end (`| tail -15`), and of 84 real ones with a captured
+                // block (2026-11 and 12) the last 15 lines had a failure's
+                // message in 40 with the block below it, and have it in 73.
+                if !is_context_failure_cascade(f) {
+                    render_captured_output(out, f, captured_cap);
+                }
                 // A multi-line message tags every line, as the stdout path
                 // does: agents grep the render by its level prefix.
                 if let Some(kind_label) = failure_kind_label(f) {
@@ -836,7 +843,7 @@ fn render_failure_block_capped(
                     seen_bodies.push((sig, format!("{}.{}", f.test_class, f.test_method)));
                 }
                 if !is_context_failure_cascade(f) {
-                    render_failure_body_capped(out, f, captured_cap);
+                    render_trace(out, f);
                 }
             }
         }
@@ -869,14 +876,13 @@ fn render_failure_block_capped(
     }
 }
 
+/// One failure's diagnostic body, without the label between its two parts.
 #[cfg(test)]
 fn render_failure_body(out: &mut String, f: &TestFailure) {
-    render_failure_body_capped(out, f, None);
+    render_captured_output(out, f, None);
+    render_trace(out, f);
 }
 
-/// Render one failure's diagnostic body: enriched stack trace, then the
-/// captured-output block — with `captured_cap`, only its last lines behind one
-/// `... (N lines truncated)` marker.
 /// AssertJ's note for the frames it cut from a message
 /// (`...(85 remaining lines not displayed - this can be changed with
 /// Assertions.setMaxStackTraceElementsDisplayed)`).
@@ -913,14 +919,8 @@ fn label_frames_repeat_trace(label: &str, f: &TestFailure) -> bool {
         .any(|(part, l)| *part == Part::Frame && l.trim() == first)
 }
 
-fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: Option<usize>) {
-    // Cause headers already printed as the trace. When a Spring context fails
-    // the framework *logs* the same chain into `<system-out>`, so the report
-    // carries it twice — once in `<failure>` (rendered above, elided) and once
-    // verbatim in the captured block. Only repeats of the same cause are
-    // dropped: a captured chain that says something the trace does not is the
-    // reason the block is shown at all.
-    let mut trace_causes: HashSet<&str> = HashSet::new();
+/// Render the enriched stack trace of one failure, under its label.
+fn render_trace(out: &mut String, f: &TestFailure) {
     let lines = f.stack_trace.as_ref().map(Trace::lines).unwrap_or_default();
     // Surefire repeats the message in the trace header, so the label line
     // right above already said it: `AssertionError: Status expected:<400>`
@@ -943,14 +943,30 @@ fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: O
     } else {
         0
     };
-    for (part, line) in &lines[skip..] {
-        let t = line.trim();
-        // A nested cause sits in a `Suppressed:` block, among the frames.
-        if *part == Part::Cause || *part == Part::Frame && t.starts_with("Caused by:") {
-            trace_causes.insert(t);
-        }
+    for (_, line) in &lines[skip..] {
         writeln!(out, "[ERROR]       {line}").ok();
     }
+}
+
+/// Render what the test of one failure printed — with `captured_cap`, only its
+/// last lines behind one `... (N lines truncated)` marker.
+fn render_captured_output(out: &mut String, f: &TestFailure, captured_cap: Option<usize>) {
+    // Cause headers the trace has. When a Spring context fails the framework
+    // *logs* the same chain into `<system-out>`, so the report carries it
+    // twice — once in `<failure>` (rendered below, elided) and once verbatim
+    // in the captured block. Only repeats of the same cause are dropped: a
+    // captured chain that says something the trace does not is the reason the
+    // block is shown at all.
+    let lines = f.stack_trace.as_ref().map(Trace::lines).unwrap_or_default();
+    let trace_causes: HashSet<&str> = lines
+        .iter()
+        .map(|(part, line)| (part, line.trim()))
+        // A nested cause sits in a `Suppressed:` block, among the frames.
+        .filter(|(part, t)| {
+            **part == Part::Cause || **part == Part::Frame && t.starts_with("Caused by:")
+        })
+        .map(|(_, t)| t)
+        .collect();
     if let Some(output) = f.test_output.as_deref().filter(|s| !s.is_empty()) {
         let kept: Vec<&str> = output
             .lines()
@@ -972,8 +988,8 @@ fn render_failure_body_capped(out: &mut String, f: &TestFailure, captured_cap: O
     }
 }
 
-/// True when a captured-output line is the same cause a trace line above
-/// already rendered.
+/// True when a captured-output line is the same cause a line of the trace
+/// below renders.
 ///
 /// Exact matching alone could never catch the common case: the trace's copy
 /// comes through `truncate_header` at 200 chars while the framework logs the
@@ -991,8 +1007,13 @@ fn repeats_a_trace_cause(line: &str, trace_causes: &HashSet<&str>) -> bool {
         return false;
     }
     // A truncated header ends in `...`; a middle-elided one carries ` ... `.
-    // Both leave a prefix long enough to identify the cause on its own.
+    // Both leave a prefix long enough to identify the cause on its own. One
+    // that compares two values may start where they differ.
     trace_causes.iter().any(|cause| {
+        let cut = cause.strip_suffix("...");
+        if stack_trace::starts_later(cut.unwrap_or(cause), t, cut.is_some()) {
+            return true;
+        }
         cause
             .split(" ... ")
             .next()
@@ -4681,6 +4702,96 @@ mod tests {
         assert!(
             out.contains("but expecting [text[] (Types#JSON)]"),
             "root cause lost:\n{out}"
+        );
+    }
+
+    /// The root cause of a failure may be a comparison, whose two values start
+    /// where they differ; the copy the framework logged has them whole.
+    #[test]
+    fn captured_output_drops_a_cause_line_the_trace_starts_later() {
+        let value = |end: &str| format!("{}{end}", "same ".repeat(60));
+        let cause = format!(
+            "Caused by: com.example.app.NotEqual: expected: {}",
+            value("wanted")
+        );
+        let f = TestFailure {
+            test_class: "com.example.app.FooTest".into(),
+            test_method: "bar".into(),
+            kind: FailureKind::Error,
+            message: None,
+            failure_type: Some("java.lang.IllegalStateException".into()),
+            stack_trace: Some(compacted(&format!(
+                "java.lang.IllegalStateException: wrapper\n{cause}\n but was: {}",
+                value("actual")
+            ))),
+            test_output: Some(format!("the job failed\n{cause}")),
+        };
+        let mut out = String::new();
+        super::render_failure_body(&mut out, &f);
+        assert!(
+            out.contains("expected: ... (260 identical characters elided) "),
+            "{out}"
+        );
+        assert_eq!(out.matches("com.example.app.NotEqual").count(), 1, "{out}");
+        assert!(out.contains("the job failed"), "{out}");
+    }
+
+    /// What a report ends with is what is read of it, and that is the message
+    /// and the frames.
+    #[test]
+    fn captured_output_stands_above_what_the_test_failed_with() {
+        let trace = "java.lang.AssertionError: Status expected:<201> but was:<400>\n\tat com.example.app.FooTest.bar(FooTest.java:12)";
+        let f = TestFailure {
+            test_class: "com.example.app.FooTest".into(),
+            test_method: "bar".into(),
+            kind: FailureKind::Failure,
+            message: Some("Status expected:<201> but was:<400>".into()),
+            failure_type: Some("java.lang.AssertionError".into()),
+            stack_trace: Some(compacted(trace)),
+            test_output: Some("Resolved Exception:\n  Type = MissingParameter".into()),
+        };
+        let mut out = String::new();
+        super::render_failure_block(&mut out, &[f]);
+        assert_eq!(
+            out,
+            "[ERROR]   com.example.app.FooTest.bar <<< FAILURE!\n\
+             [ERROR]     captured output:\n\
+             [ERROR]       Resolved Exception:\n\
+             [ERROR]         Type = MissingParameter\n\
+             [ERROR]     AssertionError: Status expected:<201> but was:<400>\n\
+             [ERROR]       \tat com.example.app.FooTest.bar(FooTest.java:12)\n\n"
+        );
+    }
+
+    /// The label and the trace's header are cut apart, and both start the
+    /// values where they differ: the header still repeats the label.
+    #[test]
+    fn two_long_values_compared_are_shown_once_and_where_they_differ() {
+        let fields = |other: &str| {
+            let fields: Vec<String> = (0..30)
+                .map(|i| format!("field{i}={}", if i == 20 { other } else { "same" }))
+                .collect();
+            format!("[{}]", fields.join(", "))
+        };
+        let message = format!(
+            "[the answer] \nexpected: {}\n but was: {}",
+            fields("wanted"),
+            fields("actual")
+        );
+        let xml = format!(
+            "<testsuite name=\"com.example.app.FooTest\" tests=\"1\" failures=\"1\"><testcase name=\"bar\" classname=\"com.example.app.FooTest\">\
+             <failure message=\"{}\" type=\"org.opentest4j.AssertionFailedError\"><![CDATA[org.opentest4j.AssertionFailedError: {message}\n\tat com.example.app.FooTest.bar(FooTest.java:12)\n]]></failure></testcase></testsuite>",
+            message.replace('\n', "&#10;")
+        );
+        let result = surefire_reports::parse_content(&xml, &pkgs("com.example")).expect("a report");
+        let mut out = String::new();
+        super::render_failure_block(&mut out, &result.failures);
+        for value in ["field20=wanted", "field20=actual", "[the answer]"] {
+            assert_eq!(out.matches(value).count(), 1, "{value} in:\n{out}");
+        }
+        assert!(
+            out.contains("expected: ... (") && out.contains(" but was: ... ("),
+            "{out}"
         );
     }
 

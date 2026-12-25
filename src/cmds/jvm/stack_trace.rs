@@ -8,6 +8,8 @@
 //! so callers never re-parse the rendered text.
 
 use regex::Regex;
+use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 const MAX_HEADER_LENGTH: usize = 200;
@@ -158,6 +160,8 @@ fn truncate_lines(text: &str, first: fn(&str) -> String) -> String {
 
 fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
+    let lines = start_at_the_difference(&lines);
+    let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
     let capped = |(i, line): (usize, &&str)| {
         if i == 0 {
             first(line)
@@ -189,18 +193,9 @@ fn cap_lines(text: &str, first: fn(&str) -> String) -> Vec<String> {
 /// and each side keeps where it differs. `None` when the message has no such
 /// pair, or the sides share nothing.
 fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<String>> {
-    let expected = lines
-        .iter()
-        .position(|l| l.trim_end().ends_with("expected:"))?;
-    let but_was = expected
-        + 1
-        + lines[expected + 1..]
-            .iter()
-            .position(|l| l.trim() == "but was:")?;
-    let (want, got) = (&lines[expected + 1..but_was], &lines[but_was + 1..]);
-    if want.is_empty() || got.is_empty() {
-        return None;
-    }
+    let (want, got) = sides(lines)?;
+    let (expected, but_was) = (want.start - 1, want.end);
+    let (want, got) = (&lines[want], &lines[got]);
     let prefix = want.iter().zip(got).take_while(|(a, b)| a == b).count();
     let room = want.len().min(got.len()) - prefix;
     let suffix = want
@@ -244,6 +239,95 @@ fn elide_shared_sides(lines: &[&str], first: fn(&str) -> String) -> Option<Vec<S
     out.push(lines[but_was].to_string());
     side(&mut out, got);
     Some(out)
+}
+
+/// The lines of the two values under a bare `expected:` and a bare `but was:`.
+/// `None` when the message has no such labels.
+fn sides(lines: &[&str]) -> Option<(Range<usize>, Range<usize>)> {
+    let expected = lines
+        .iter()
+        .position(|l| l.trim_end().ends_with("expected:"))?;
+    let but_was = expected
+        + 1
+        + lines[expected + 1..]
+            .iter()
+            .position(|l| l.trim() == "but was:")?;
+    Some((expected + 1..but_was, but_was + 1..lines.len()))
+}
+
+/// Characters shown of what two lines share before they differ.
+const SHARED_BEFORE_DIFFERENCE: usize = 40;
+
+/// What stands, after their number, where the characters two lines share are left out.
+const LEFT_OUT: &str = " identical characters elided) ";
+
+/// Whether `shown`, a line that leaves out the characters it shares with
+/// another, was made from `line`: the same label, as many characters, and the
+/// same rest, which goes on in `line` when `cut`.
+pub(crate) fn starts_later(shown: &str, line: &str, cut: bool) -> bool {
+    let parts = || {
+        let (before, rest) = shown.split_once(LEFT_OUT)?;
+        let (label, left_out) = before.rsplit_once("... (")?;
+        let value = line.strip_prefix(label)?;
+        let (from, _) = value.char_indices().nth(left_out.parse().ok()?)?;
+        Some((&value[from..], rest))
+    };
+    parts().is_some_and(|(value, rest)| match cut {
+        true => value.starts_with(rest),
+        false => value == rest,
+    })
+}
+
+/// The lines of a message, two that are compared starting shortly before they
+/// differ when a cut of both at `MAX_HEADER_LENGTH` would not show where.
+///
+/// AssertJ prints the values in full, each on the line of its label or under a
+/// bare one. Of 50 such comparisons cut in the reports of auth and map
+/// (2026-12-12 to 25, rustven), 21 read the same on both sides, and the log was
+/// searched for `but was:`. Of blocks of lines those at the same place are
+/// compared, which only blocks of the same length tell.
+fn start_at_the_difference<'a>(lines: &[&'a str]) -> Vec<Cow<'a, str>> {
+    const WANT: &str = "expected: ";
+    const GOT: &str = "but was: ";
+    let mut out: Vec<Cow<str>> = lines.iter().map(|line| Cow::Borrowed(*line)).collect();
+    // Two lines compared, each with where its value starts.
+    let mut pairs: Vec<((usize, usize), (usize, usize))> = Vec::new();
+    for (at, line) in lines.iter().enumerate().skip(1) {
+        let label = line.len() - line.trim_start().len();
+        if line[label..].starts_with(GOT)
+            && let Some(want) = lines[at - 1].find(WANT)
+        {
+            pairs.push(((at - 1, want + WANT.len()), (at, label + GOT.len())));
+        }
+    }
+    if let Some((want, got)) = sides(lines)
+        && want.len() == got.len()
+    {
+        pairs.extend(want.zip(got).map(|(want, got)| ((want, 0), (got, 0))));
+    }
+    for ((want, want_from), (got, got_from)) in pairs {
+        let (want_label, want_value) = lines[want].split_at(want_from);
+        let (got_label, got_value) = lines[got].split_at(got_from);
+        let shared = || want_value.chars().zip(got_value.chars());
+        let same = shared().take_while(|(a, b)| a == b).count();
+        let left_out = same.saturating_sub(SHARED_BEFORE_DIFFERENCE);
+        let cut = |line: &str| line.chars().count() > MAX_HEADER_LENGTH;
+        let shown = want_from.max(got_from) + same + SHARED_BEFORE_DIFFERENCE <= MAX_HEADER_LENGTH;
+        if want_value == got_value
+            || shown
+            || left_out == 0
+            || !(cut(lines[want]) || cut(lines[got]))
+        {
+            continue;
+        }
+        let from_there = |label: &str, value: &str| {
+            let rest: String = value.chars().skip(left_out).collect();
+            Cow::Owned(format!("{label}... ({left_out}{LEFT_OUT}{rest}"))
+        };
+        out[want] = from_there(want_label, want_value);
+        out[got] = from_there(got_label, got_value);
+    }
+    out
 }
 
 /// Truncate a header to `MAX_HEADER_LENGTH` **Unicode characters** (not bytes),
@@ -571,8 +655,7 @@ impl Entry {
         }
     }
 
-    fn push_lines<'a>(&'a self, out: &mut Vec<(Part, std::borrow::Cow<'a, str>)>) {
-        use std::borrow::Cow;
+    fn push_lines<'a>(&'a self, out: &mut Vec<(Part, Cow<'a, str>)>) {
         match self {
             Entry::Header {
                 line,
@@ -623,7 +706,7 @@ impl Entry {
 
 impl Trace {
     /// The rendered lines in order, each with the part of the trace it is.
-    pub(crate) fn lines(&self) -> Vec<(Part, std::borrow::Cow<'_, str>)> {
+    pub(crate) fn lines(&self) -> Vec<(Part, Cow<'_, str>)> {
         let mut out = Vec::new();
         for entry in &self.entries {
             entry.push_lines(&mut out);
@@ -988,6 +1071,158 @@ mod tests {
         );
         assert!(out.contains("... (24 lines elided)"), "{out}");
         assert_eq!(out.lines().count(), MAX_MESSAGE_LINES + 1, "{out}");
+    }
+
+    /// `field0` to `field29`, one of them with another value.
+    fn fields(other: &str) -> String {
+        let field = |i| match i {
+            20 => format!("\"field20\":\"{other}\""),
+            _ => format!("\"field{i}\":\"value{i}\""),
+        };
+        let fields: Vec<String> = (0..30).map(field).collect();
+        format!("\"{{{}}}\"", fields.join(","))
+    }
+
+    #[test]
+    fn two_long_lines_compared_start_where_they_differ() {
+        let message = |want: &str, got: &str| {
+            truncate_header(&format!(
+                "[the answer] \nexpected: {want}\n but was: {got}\nwhen comparing recursively"
+            ))
+        };
+        assert_eq!(
+            message(&fields("wanted"), &fields("actual")),
+            "[the answer] \n\
+             expected: ... (353 identical characters elided) value18\",\"field19\":\"value19\",\"field20\":\"wanted\",\
+             \"field21\":\"value21\",\"field22\":\"value22\",\"field23\":\"value23\",\"field24\":\"value24\",\"field25\":\"value25\",\"fie...\n \
+             but was: ... (353 identical characters elided) value18\",\"field19\":\"value19\",\"field20\":\"actual\",\
+             \"field21\":\"value21\",\"field22\":\"value22\",\"field23\":\"value23\",\"field24\":\"value24\",\"field25\":\"value25\",\"fie...\n\
+             when comparing recursively"
+        );
+        // Longer than a line may be, and one the beginning of the other.
+        let (short, long) = ("日".repeat(300), "日".repeat(301));
+        let shared = "日".repeat(40);
+        assert_eq!(
+            message(&short, &long),
+            format!(
+                "[the answer] \n\
+                 expected: ... (260 identical characters elided) {shared}\n \
+                 but was: ... (260 identical characters elided) {shared}日\n\
+                 when comparing recursively"
+            )
+        );
+        // One of them longer than a line may be, the other not.
+        let short = "s".repeat(180);
+        assert_eq!(
+            message(&short, &format!("{short}{}", "x".repeat(100))),
+            format!(
+                "[the answer] \n\
+                 expected: ... (140 identical characters elided) {}\n \
+                 but was: ... (140 identical characters elided) {}{}\n\
+                 when comparing recursively",
+                "s".repeat(40),
+                "s".repeat(40),
+                "x".repeat(100)
+            )
+        );
+        // However far the labels are indented.
+        for indent in ["", "    "] {
+            let (want, got) = (fields("wanted"), fields("actual"));
+            let out = truncate_header(&format!(
+                "not equal\n{indent}expected: {want}\n{indent}but was: {got}"
+            ));
+            for (label, value) in [("expected: ", "wanted"), ("but was: ", "actual")] {
+                let start =
+                    format!("\n{indent}{label}... (353 identical characters elided) value18");
+                assert!(out.contains(&start) && out.contains(value), "{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_of_several_comparisons_starts_where_its_lines_differ() {
+        let out = truncate_header(&format!(
+            "Multiple Failures (2 failures)\n\
+             -- failure 1 --\nexpected: {}\n but was: {}\n\
+             -- failure 2 --\nexpected: {}\n but was: {}",
+            fields("one"),
+            fields("two"),
+            fields("three"),
+            fields("four")
+        ));
+        for value in ["one", "two", "three", "four"] {
+            assert!(out.contains(&format!("\"field20\":\"{value}\"")), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_comparison_that_shows_its_difference_from_the_start_is_cut_at_the_end() {
+        let message = |want: &str, got: &str| format!("\nexpected: {want}\n but was: {got}");
+        // Within a line, whole.
+        let short = message(&"a".repeat(150), &format!("{}b", "a".repeat(150)));
+        assert_eq!(truncate_header(&short), short);
+        // A long description on the line of the label, which leaves no room for what the sides share.
+        let described = format!("{} expected: {}", "d".repeat(170), "a".repeat(35));
+        let out = truncate_header(&format!("\n{described}\n but was: {}b", "a".repeat(35)));
+        assert!(!out.contains("identical characters"), "{out}");
+        // As long as a line may be.
+        let longest = message(
+            &format!("{}a", "s".repeat(189)),
+            &format!("{}b", "s".repeat(189)),
+        );
+        assert_eq!(truncate_header(&longest), longest);
+        // They differ early on, further on but within what is shown, or not at all.
+        let tail = "x".repeat(300);
+        let shared = "s".repeat(100);
+        for (want, got) in [
+            (format!("1{tail}"), format!("2{tail}")),
+            (format!("{shared}1{tail}"), format!("{shared}2{tail}")),
+            (tail.clone(), tail.clone()),
+        ] {
+            let cut = |side: &str| side[..190].to_string();
+            assert_eq!(
+                truncate_header(&message(&want, &got)),
+                format!("\nexpected: {}...\n but was: {}...", cut(&want), cut(&got))
+            );
+        }
+    }
+
+    #[test]
+    fn the_lines_of_two_blocks_compared_start_where_they_differ() {
+        let block = |other: &str| {
+            let same = (0..12).map(|i| format!("    {i},\n")).collect::<String>();
+            format!("  [first,\n{same}    {}]", fields(other))
+        };
+        let out = truncate_header(&format!(
+            "\nexpected:\n{}\n but was:\n{}",
+            block("wanted"),
+            block("actual")
+        ));
+        for value in ["wanted", "actual"] {
+            assert!(out.contains(&format!("\"field20\":\"{value}\"")), "{out}");
+        }
+        let others: Vec<&str> = out
+            .lines()
+            .filter(|line| !line.contains("field20"))
+            .collect();
+        let elided = "... (13 identical lines elided)";
+        assert_eq!(others, ["", "expected:", elided, " but was:", elided]);
+        // One line under each label, which no lines around it are shared of.
+        let out = truncate_header(&format!(
+            "\nexpected:\n  {}\n but was:\n  {}",
+            fields("wanted"),
+            fields("actual")
+        ));
+        for value in ["wanted", "actual"] {
+            assert!(out.contains(&format!("\"field20\":\"{value}\"")), "{out}");
+        }
+        // Of blocks of different length no line is known to be compared with another.
+        let out = truncate_header(&format!(
+            "\nexpected:\n  {}\n but was:\n  {}\n  and more",
+            fields("wanted"),
+            fields("actual")
+        ));
+        assert!(!out.contains("identical characters"), "{out}");
     }
 
     #[test]

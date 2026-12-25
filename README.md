@@ -148,9 +148,10 @@ When a test fails, Maven's stdout gives you a class name and a count. rtk reads
 build and appends what the agent actually needs:
 
 - **Full stack trace per failure** — framework frames collapsed, root cause and the
-  whole `Caused by:` chain preserved (up to 50 lines per trace).
+  whole `Caused by:` chain preserved (up to 50 lines per trace). Two long values an
+  assertion compares start shortly before they differ.
 - **Captured stdout/stderr of the failing tests only** — 2,000 chars per test,
-  10,000 total.
+  10,000 total, above the message and the trace, which then end the report.
 - **Report counters** in the footer: `(reports: N surefire, M failsafe, K stale files skipped)`.
 
 Application frames are told apart from framework frames using the `groupId` from your

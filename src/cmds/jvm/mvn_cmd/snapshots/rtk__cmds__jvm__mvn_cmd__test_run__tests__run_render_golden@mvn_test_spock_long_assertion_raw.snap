@@ -68,6 +68,11 @@ expression: out
 
 [ERROR] Failures:
 [ERROR]   CandidatesDocumentationV2Spec.addAssessment <<< FAILURE!
+[ERROR]     captured output:
+[ERROR]       2026-09-15 06:06:59.193  INFO [                ,                ] --- [main] o.s.b.t.m.w.SpringBootMockServletContext : Initializing Spring TestDispatcherServlet ''
+[ERROR]       2026-09-15 06:06:59.193  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Initializing Servlet ''
+[ERROR]       2026-09-15 06:06:59.194  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Completed initialization in 1 ms
+[ERROR]       2026-09-15 06:06:59.203  INFO [                ,                ] --- [main] c.d.api.v2.candidate.CandidateService    : Create assessment for candidate=575d83f6-4be6-1075-516b-be2cb327acd3 with exam=70Wvi8uyl9mFFM4xuVdI5o
 [ERROR]     Condition failed with Exception:
 [ERROR]     
 [ERROR]     response.andExpect(status().isCreated()) .andExpect(header().string("Location", "https://api.example.com/candidates/1024138f-684f-4311-b539-774fd3ef3a9c/assessments/90224982-2017-4098-bfc8-48f7b60ec01...
@@ -88,13 +93,12 @@ expression: out
 [ERROR]       	at com.example.api.v2.candidate.CandidatesDocumentationV2Spec.addAssessment(CandidatesDocumentationV2Spec.groovy:162)
 [ERROR]       Caused by: java.lang.AssertionError: Response header 'Location' expected:<https://api.example.com/candidates/1024138f-684f-4311-b539-774fd3ef3a9c/assessments/90224982-2017-4098-bfc8-48f7b60ec01d> but was:<https://api.example.com/candidates/575d83f6-4be6-1075-516b-be2cb327acd3/assessments/90224982-2017-4098-bfc8-48f7b60ec01d>
 [ERROR]       	... 5 framework frames omitted
-[ERROR]     captured output:
-[ERROR]       2026-09-15 06:06:59.193  INFO [                ,                ] --- [main] o.s.b.t.m.w.SpringBootMockServletContext : Initializing Spring TestDispatcherServlet ''
-[ERROR]       2026-09-15 06:06:59.193  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Initializing Servlet ''
-[ERROR]       2026-09-15 06:06:59.194  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Completed initialization in 1 ms
-[ERROR]       2026-09-15 06:06:59.203  INFO [                ,                ] --- [main] c.d.api.v2.candidate.CandidateService    : Create assessment for candidate=575d83f6-4be6-1075-516b-be2cb327acd3 with exam=70Wvi8uyl9mFFM4xuVdI5o
 
 [ERROR]   CandidatesDocumentationV2Spec.getAssessment <<< FAILURE!
+[ERROR]     captured output:
+[ERROR]       2026-09-15 06:06:59.340  INFO [                ,                ] --- [main] o.s.b.t.m.w.SpringBootMockServletContext : Initializing Spring TestDispatcherServlet ''
+[ERROR]       2026-09-15 06:06:59.340  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Initializing Servlet ''
+[ERROR]       2026-09-15 06:06:59.341  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Completed initialization in 1 ms
 [ERROR]     Condition failed with Exception:
 [ERROR]     
 [ERROR]     response.andExpect(status().isOk()) .andExpect(jsonPath('$._links.self.href').value("https://api.example.com/candidates/1024138f-684f-4311-b539-774fd3ef3a9c/assessments/90224982-2017-4098-bfc8-48f7b60...
@@ -116,10 +120,6 @@ expression: out
 [ERROR]       	at com.example.api.v2.candidate.CandidatesDocumentationV2Spec.getAssessment(CandidatesDocumentationV2Spec.groovy:234)
 [ERROR]       Caused by: java.lang.AssertionError: JSON path "$._links.self.href" expected:<https://api.example.com/candidates/1024138f-684f-4311-b539-774fd3ef3a9c/assessments/90224982-2017-4098-bfc8-48f7b60ec01d> but was:<https://api.example.com/candidates/575d83f6-4be6-1075-516b-be2cb327acd3/assessments/90224982-2017-4098-bfc8-48f7b60ec01d>
 [ERROR]       	... 6 framework frames omitted
-[ERROR]     captured output:
-[ERROR]       2026-09-15 06:06:59.340  INFO [                ,                ] --- [main] o.s.b.t.m.w.SpringBootMockServletContext : Initializing Spring TestDispatcherServlet ''
-[ERROR]       2026-09-15 06:06:59.340  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Initializing Servlet ''
-[ERROR]       2026-09-15 06:06:59.341  INFO [                ,                ] --- [main] o.s.t.web.servlet.TestDispatcherServlet  : Completed initialization in 1 ms
 
 
 

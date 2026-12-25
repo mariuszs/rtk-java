@@ -27,9 +27,12 @@ When `mvn test` (or verify/integration-test) reports failures, rtk reads
 with:
 
 - Full stack trace per failure, with framework frames collapsed and the
-  root-cause segment preserved (up to 50 lines per trace).
+  root-cause segment preserved (up to 50 lines per trace). Two values an
+  assertion compares, too long to be shown whole, start 40 characters before
+  they differ (`expected: ... (353 identical characters elided) …`).
 - Captured stdout + stderr from failing tests only, capped at 2000 chars
-  per test and 10000 chars total.
+  per test and 10000 chars total. It stands above the failure's message and
+  trace: a report is read from its end.
 - File counters in the footer: `(reports: N surefire, M failsafe, K stale files skipped)`.
 
 Only a test run is enriched. Delegated output — a build that failed before

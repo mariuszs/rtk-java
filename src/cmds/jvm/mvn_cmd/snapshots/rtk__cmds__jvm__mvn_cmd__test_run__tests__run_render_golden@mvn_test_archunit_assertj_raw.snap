@@ -87,6 +87,11 @@ expression: out
 
 [ERROR] Failures:
 [ERROR]   com.example.ImportsTest.should_return_only_imports_that_changed_something <<< FAILURE!
+[ERROR]     captured output:
+[ERROR]       [STDERR]
+[ERROR]       SLF4J(W): No SLF4J providers were found.
+[ERROR]       SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+[ERROR]       SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
 [ERROR]     AssertionError: Expecting actual:
 [ERROR]       ["error",
 [ERROR]         "skipped",
@@ -103,11 +108,6 @@ expression: out
 [ERROR]       ["error", "skipped", "no-field-changed"]
 [ERROR]       	at com.example.ImportsTest.should_return_only_imports_that_changed_something(ImportsTest.java:12)
 [ERROR]       	... 3 framework frames omitted
-[ERROR]     captured output:
-[ERROR]       [STDERR]
-[ERROR]       SLF4J(W): No SLF4J providers were found.
-[ERROR]       SLF4J(W): Defaulting to no-operation (NOP) logger implementation
-[ERROR]       SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
 
 [ERROR]   com.example.ApiArchTest.api_controllers_must_declare_pre_authorize <<< FAILURE!
 [ERROR]     AssertionError: Architecture Violation [Priority: MEDIUM] - Rule 'methods that are declared in classes that have simple name ending with 'Controller' and are public should be annotated with @Deprecated, because every...

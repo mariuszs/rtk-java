@@ -29,6 +29,10 @@ expression: out.text
 [ERROR]       	at com.example.PortConflictIT.shouldStartServer(PortConflictIT.java:42)
 
 [ERROR]   com.example.DbIntegrationIT.shouldConnect <<< FAILURE!
+[ERROR]     captured output:
+[ERROR]       [STDERR]
+[ERROR]       2026-04-15 10:42:17 ERROR HikariDataSource - HikariPool-1 - Connection is not available
+[ERROR]       Connection refused (Connection refused)
 [ERROR]     [error] IllegalStateException: Failed to load ApplicationContext
 [ERROR]       	... 3 framework frames omitted
 [ERROR]       Caused by: org.springframework.beans.factory.BeanCreationException: Error creating bean with name 'dataSource'
@@ -37,10 +41,6 @@ expression: out.text
 [ERROR]       	... 1 framework frames omitted
 [ERROR]       	at com.example.DbIntegrationIT.shouldConnect(DbIntegrationIT.java:88)
 [ERROR]       	... 1 framework frames omitted
-[ERROR]     captured output:
-[ERROR]       [STDERR]
-[ERROR]       2026-04-15 10:42:17 ERROR HikariDataSource - HikariPool-1 - Connection is not available
-[ERROR]       Connection refused (Connection refused)
 
 
 
